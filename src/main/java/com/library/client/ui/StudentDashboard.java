@@ -1178,6 +1178,12 @@ public class StudentDashboard extends JFrame {
                             : "Tài khoản bị khóa mượn";
                     showMessage(detail, "Tài khoản bị khóa mượn", JOptionPane.WARNING_MESSAGE);
                 }
+                case ANNOUNCEMENT -> {
+                    String msg = (event.getMessage() != null && !event.getMessage().isBlank())
+                            ? ("THÔNG BÁO THƯ VIỆN: " + event.getMessage())
+                            : "THÔNG BÁO THƯ VIỆN";
+                    showMessage(msg, "Thông báo toàn trường", JOptionPane.INFORMATION_MESSAGE);
+                }
                 default -> {
                 }
             }

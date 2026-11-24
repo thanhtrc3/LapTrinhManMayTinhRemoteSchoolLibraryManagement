@@ -11,6 +11,7 @@ import com.library.common.net.RealtimeEvent;
 import com.library.common.net.Request;
 import com.library.common.net.Response;
 import com.library.common.net.ResponseStatus;
+import com.library.common.net.ServerStats;
 import com.library.server.service.LibraryException;
 import com.library.server.service.LibraryService;
 import com.library.server.storage.DataStorage;
@@ -47,10 +48,11 @@ public class ClientConnectTest {
 
     private MockLibraryServer mockServer;
     private LibraryService libraryService;
+    private DataStorage storage;
 
     @BeforeEach
     void setUp() throws IOException {
-        DataStorage storage = new DataStorage(tempDir.resolve("data"));
+        storage = new DataStorage(tempDir.resolve("data"));
         libraryService = new LibraryService(storage);
         mockServer = new MockLibraryServer(libraryService);
         libraryService.setPublisher(mockServer::broadcastEvent);
@@ -362,6 +364,123 @@ public class ClientConnectTest {
         }
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void testLibrarianAccountManagementThreeStrikesUnblockAndAuditFlow() throws Exception {
+        // B8: Tạo 3 vi phạm trả sách trễ hạn cho sv001 -> user hiện "Bị khóa" (isBlocked() == true)
+        BorrowRecord b1 = libraryService.borrowBook("sv001", 1, 1);
+        BorrowRecord b2 = libraryService.borrowBook("sv001", 2, 1);
+        BorrowRecord b3 = libraryService.borrowBook("sv001", 3, 1);
+        List<BorrowRecord> storedBorrows = storage.loadBorrows();
+        for (BorrowRecord r : storedBorrows) {
+            r.setDueDate(LocalDate.now().minusDays(2));
+        }
+        storage.saveBorrows(storedBorrows);
+        libraryService.returnBook("sv001", b1.getCopyId());
+        libraryService.returnBook("sv001", b2.getCopyId());
+        libraryService.returnBook("sv001", b3.getCopyId());
+
+        try (LibraryClient adminClient = new LibraryClient();
+             LibraryClient studentClient = new LibraryClient()) {
+            adminClient.connect("127.0.0.1", mockServer.getPort());
+            assertTrue(adminClient.login("admin", "admin123").isOk());
+
+            Response usersResp = adminClient.send(CommandType.GET_USERS);
+            assertTrue(usersResp.isOk());
+            User sv001Locked = ((List<User>) usersResp.getData()).stream()
+                    .filter(u -> "sv001".equals(u.getUsername()))
+                    .findFirst().orElseThrow();
+            assertEquals(3, sv001Locked.getViolationCount());
+            assertTrue(sv001Locked.isBlocked(), "Sau 3 vi phạm tài khoản phải bị khóa");
+
+            // Mở khóa vi phạm -> trạng thái về Bình thường, ghi AuditLog UNBLOCK
+            Response unblockResp = adminClient.send(CommandType.UNBLOCK_USER, Map.of("username", "sv001"));
+            assertTrue(unblockResp.isOk());
+
+            Response usersAfterUnblock = adminClient.send(CommandType.GET_USERS);
+            User sv001Unblocked = ((List<User>) usersAfterUnblock.getData()).stream()
+                    .filter(u -> "sv001".equals(u.getUsername()))
+                    .findFirst().orElseThrow();
+            assertFalse(sv001Unblocked.isBlocked(), "Sau khi mở khóa tài khoản phải trở về Bình thường");
+            assertEquals(0, sv001Unblocked.getViolationCount());
+
+            Response auditResp = adminClient.send(CommandType.GET_AUDIT_LOGS);
+            assertTrue(auditResp.isOk());
+            List<AuditLog> logs = (List<AuditLog>) auditResp.getData();
+            assertTrue(logs.stream().anyMatch(l -> l.getAction() == AuditAction.UNBLOCK),
+                    "Sau khi mở khóa phải có bản ghi Audit UNBLOCK");
+
+            // Thêm sv004 -> login được bằng mật khẩu vừa tạo; Đặt lại mật khẩu -> login bằng mật khẩu mới
+            Map<String, Object> addSvPayload = new HashMap<>();
+            addSvPayload.put("username", "sv004");
+            addSvPayload.put("password", "pass004");
+            addSvPayload.put("fullName", "Phạm Minh D");
+            addSvPayload.put("email", "d.pm@student.edu.vn");
+            Response addUserResp = adminClient.send(CommandType.ADD_USER, addSvPayload);
+            assertTrue(addUserResp.isOk());
+
+            studentClient.connect("127.0.0.1", mockServer.getPort());
+            assertTrue(studentClient.login("sv004", "pass004").isOk());
+
+            Response resetPassResp = adminClient.send(CommandType.RESET_PASSWORD,
+                    Map.of("username", "sv004", "password", "newpass004"));
+            assertTrue(resetPassResp.isOk());
+            assertTrue(studentClient.login("sv004", "newpass004").isOk());
+        }
+    }
+
+    @Test
+    void testLibrarianAnnounceBroadcastToTwoClientsAndServerStats() throws Exception {
+        CountDownLatch client1AnnounceLatch = new CountDownLatch(1);
+        CountDownLatch client2AnnounceLatch = new CountDownLatch(1);
+        AtomicReference<String> client1Msg = new AtomicReference<>();
+        AtomicReference<String> client2Msg = new AtomicReference<>();
+
+        try (LibraryClient adminClient = new LibraryClient();
+             LibraryClient student1 = new LibraryClient();
+             LibraryClient student2 = new LibraryClient()) {
+
+            adminClient.connect("127.0.0.1", mockServer.getPort());
+            student1.connect("127.0.0.1", mockServer.getPort());
+            student2.connect("127.0.0.1", mockServer.getPort());
+
+            assertTrue(adminClient.login("admin", "admin123").isOk());
+            assertTrue(student1.login("sv001", "123").isOk());
+            assertTrue(student2.login("sv002", "123").isOk());
+
+            student1.addListener(ev -> {
+                if (ev.getType() == EventType.ANNOUNCEMENT) {
+                    client1Msg.set(ev.getMessage());
+                    client1AnnounceLatch.countDown();
+                }
+            });
+            student2.addListener(ev -> {
+                if (ev.getType() == EventType.ANNOUNCEMENT) {
+                    client2Msg.set(ev.getMessage());
+                    client2AnnounceLatch.countDown();
+                }
+            });
+
+            // Kiểm tra GET_SERVER_STATS (3 client đang kết nối)
+            Response statsResp = adminClient.send(CommandType.GET_SERVER_STATS);
+            assertTrue(statsResp.isOk());
+            assertTrue(statsResp.getData() instanceof ServerStats);
+            ServerStats stats = (ServerStats) statsResp.getData();
+            assertEquals(3, stats.getOnlineClients());
+            assertEquals(3, stats.getClientAddresses().size());
+
+            // Thủ thư bấm Phát thông báo toàn trường -> 2 client khác nhận sự kiện ANNOUNCEMENT ngay
+            Response announceResp = adminClient.send(CommandType.ANNOUNCE,
+                    Map.of("title", "Nghỉ lễ", "content", "Thư viện đóng cửa lúc 17h00"));
+            assertTrue(announceResp.isOk());
+
+            assertTrue(client1AnnounceLatch.await(1, TimeUnit.SECONDS), "Client 1 phải nhận thông báo toàn trường");
+            assertTrue(client2AnnounceLatch.await(1, TimeUnit.SECONDS), "Client 2 phải nhận thông báo toàn trường");
+            assertTrue(client1Msg.get().contains("Nghỉ lễ"));
+            assertTrue(client2Msg.get().contains("Thư viện đóng cửa lúc 17h00"));
+        }
+    }
+
     /**
      * Server TCP giả lập nối với LibraryService thật và hỗ trợ Realtime Broadcast cho nhiều Client.
      */
@@ -416,7 +535,7 @@ public class ClientConnectTest {
                 oos.flush();
                 ObjectInputStream ois = new ObjectInputStream(s.getInputStream());
 
-                session = new ClientSession(oos);
+                session = new ClientSession(oos, s.getInetAddress().getHostAddress() + ":" + s.getPort());
                 sessions.add(session);
 
                 while (running) {
@@ -524,6 +643,41 @@ public class ClientConnectTest {
                                     service.getAllBorrows());
                             case GET_ALL_RESERVATIONS -> resp = new Response(req.getRequestId(), ResponseStatus.OK, "OK",
                                     service.getAllReservations());
+                            case GET_USERS -> resp = new Response(req.getRequestId(), ResponseStatus.OK, "OK",
+                                    service.getUsers());
+                            case GET_BLOCKED_USERS -> resp = new Response(req.getRequestId(), ResponseStatus.OK, "OK",
+                                    service.getBlockedUsers());
+                            case GET_AUDIT_LOGS -> resp = new Response(req.getRequestId(), ResponseStatus.OK, "OK",
+                                    service.getAuditLogs());
+                            case ADD_USER -> {
+                                User created = service.addUser(
+                                        (String) p.get("username"),
+                                        (String) p.get("password"),
+                                        (String) p.get("fullName"),
+                                        (String) p.get("email")
+                                );
+                                resp = new Response(req.getRequestId(), ResponseStatus.OK, "Đã thêm sinh viên", created);
+                            }
+                            case RESET_PASSWORD -> {
+                                service.resetPassword((String) p.get("username"), (String) p.get("password"));
+                                resp = new Response(req.getRequestId(), ResponseStatus.OK, "Đã đặt lại mật khẩu", null);
+                            }
+                            case UNBLOCK_USER -> {
+                                service.unblockUser((String) p.get("username"));
+                                resp = new Response(req.getRequestId(), ResponseStatus.OK, "Đã mở khóa vi phạm", null);
+                            }
+                            case ANNOUNCE -> {
+                                String title = (String) p.get("title");
+                                String content = (String) p.get("content");
+                                String text = (title != null ? title : "") + " — " + (content != null ? content : "");
+                                broadcastEvent(new RealtimeEvent(EventType.ANNOUNCEMENT, null, text, null));
+                                resp = new Response(req.getRequestId(), ResponseStatus.OK, "Đã phát thông báo toàn trường", null);
+                            }
+                            case GET_SERVER_STATS -> {
+                                List<String> addrs = sessions.stream().map(cs -> cs.remoteAddress).toList();
+                                ServerStats stats = new ServerStats(addrs.size(), addrs, 4L, 4096L);
+                                resp = new Response(req.getRequestId(), ResponseStatus.OK, "OK", stats);
+                            }
                             default -> resp = new Response(req.getRequestId(), ResponseStatus.ERROR, "Chưa hỗ trợ", null);
                         }
                     } catch (LibraryException ex) {
@@ -549,10 +703,12 @@ public class ClientConnectTest {
 
         private static class ClientSession {
             final ObjectOutputStream oos;
+            final String remoteAddress;
             volatile User user;
 
-            ClientSession(ObjectOutputStream oos) {
+            ClientSession(ObjectOutputStream oos, String remoteAddress) {
                 this.oos = oos;
+                this.remoteAddress = remoteAddress;
             }
 
             void sendObject(Object obj) {

@@ -7,6 +7,7 @@ import com.library.common.net.CommandType;
 import com.library.common.net.EventType;
 import com.library.common.net.RealtimeEvent;
 import com.library.common.net.Response;
+import com.library.common.net.ServerStats;
 
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
@@ -75,6 +76,17 @@ public class LibrarianDashboard extends JFrame {
 
     private final List<User> currentStudents = new ArrayList<>();
 
+    // Tab 4: Giám sát & Loa thông báo (Task B9)
+    private final JTextField announceTitleField;
+    private final JTextArea announceContentArea;
+    private final JButton announceButton;
+    private final JLabel serverStatsLabel;
+    private final DefaultTableModel onlineClientsTableModel;
+    private final JTable onlineClientsTable;
+    private final JButton refreshStatsButton;
+    private final javax.swing.Timer statsRefreshTimer;
+    private volatile long lastSentAnnouncementAtMs;
+
     private int openModalDialogs;
 
     public LibrarianDashboard(LibraryClient client, User currentUser) {
@@ -117,6 +129,20 @@ public class LibrarianDashboard extends JFrame {
         this.auditTableModel = createNonEditableModel("Thời gian", "Hành động", "Người dùng", "Chi tiết");
         this.auditTable = new JTable(auditTableModel);
 
+        // Tab 4
+        this.announceTitleField = new JTextField(28);
+        this.announceContentArea = new JTextArea(4, 36);
+        this.announceButton = new JButton("Phát thông báo toàn trường");
+        this.serverStatsLabel = new JLabel("Online: 0 · Ping TB: 0 ms · Đã gửi: 0 KB");
+        this.onlineClientsTableModel = createNonEditableModel("STT", "Địa chỉ Client (IP:port)");
+        this.onlineClientsTable = new JTable(onlineClientsTableModel);
+        this.refreshStatsButton = new JButton("Làm mới");
+        this.statsRefreshTimer = new javax.swing.Timer(5000, e -> {
+            if (!isAnyDialogOpen() && isDisplayable()) {
+                loadServerStats();
+            }
+        });
+
         initFrame();
 
         if (this.client != null) {
@@ -126,6 +152,8 @@ public class LibrarianDashboard extends JFrame {
         loadBooks();
         loadAllBorrows();
         loadUsersAndAudits();
+        loadServerStats();
+        this.statsRefreshTimer.start();
     }
 
     private static DefaultTableModel createNonEditableModel(String... columns) {
@@ -146,7 +174,7 @@ public class LibrarianDashboard extends JFrame {
         tabbedPane.addTab("Quản lý sách & Bản sao", buildBooksManagementTab());
         tabbedPane.addTab("Quản lý mượn trả", buildBorrowsManagementTab());
         tabbedPane.addTab("Tài khoản, nhật ký & xử phạt", buildAccountsAndAuditTab());
-        tabbedPane.addTab("Giám sát & Loa thông báo", new JPanel(new BorderLayout()));
+        tabbedPane.addTab("Giám sát & Loa thông báo", buildMonitorAndAnnounceTab());
 
         tabbedPane.addChangeListener(e -> {
             if (!isAnyDialogOpen()) {
@@ -159,6 +187,7 @@ public class LibrarianDashboard extends JFrame {
         addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosed(WindowEvent e) {
+                statsRefreshTimer.stop();
                 if (LibrarianDashboard.this.client != null) {
                     LibrarianDashboard.this.client.removeListener(realtimeListener);
                     LibrarianDashboard.this.client.close();
@@ -170,8 +199,17 @@ public class LibrarianDashboard extends JFrame {
     private void onRealtimeEvent(RealtimeEvent event) {
         if (event == null || event.getType() == null) return;
         SwingUtilities.invokeLater(() -> {
-            if (isAnyDialogOpen()) return;
             EventType type = event.getType();
+            if (type == EventType.ANNOUNCEMENT) {
+                if (System.currentTimeMillis() - lastSentAnnouncementAtMs > 2000) {
+                    String msg = (event.getMessage() != null && !event.getMessage().isBlank())
+                            ? ("THÔNG BÁO THƯ VIỆN: " + event.getMessage())
+                            : "THÔNG BÁO THƯ VIỆN";
+                    showMessage(msg, "Thông báo toàn trường", JOptionPane.INFORMATION_MESSAGE);
+                }
+                return;
+            }
+            if (isAnyDialogOpen()) return;
             if (type == EventType.BOOKS_CHANGED || type == EventType.BORROW_CHANGED || type == EventType.VIOLATION_BLOCKED) {
                 refreshActiveTab();
             }
@@ -186,6 +224,8 @@ public class LibrarianDashboard extends JFrame {
             loadAllBorrows();
         } else if (idx == 2) {
             loadUsersAndAudits();
+        } else if (idx == 3) {
+            loadServerStats();
         }
     }
 
@@ -1288,6 +1328,186 @@ public class LibrarianDashboard extends JFrame {
                     } else {
                         showMessage(resp.getMessage() != null ? resp.getMessage() : "Không thể mở khóa tài khoản",
                                 "Lỗi", JOptionPane.ERROR_MESSAGE);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }.execute();
+    }
+
+    // =========================================================================
+    // TAB 4: GIÁM SÁT & LOA THÔNG BÁO (Task B9)
+    // =========================================================================
+
+    private JPanel buildMonitorAndAnnounceTab() {
+        JPanel panel = new JPanel(new BorderLayout(8, 8));
+        panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+
+        // Nửa trên: Ô Tiêu đề + JTextArea Nội dung + JButton "Phát thông báo toàn trường"
+        JPanel announcePanel = new JPanel(new BorderLayout(6, 6));
+        announcePanel.setBorder(BorderFactory.createTitledBorder("Phát thông báo toàn trường (UDP Multicast / Realtime Broadcast)"));
+
+        JPanel formPanel = new JPanel(new GridBagLayout());
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(4, 6, 4, 6);
+        gbc.anchor = GridBagConstraints.NORTHWEST;
+
+        announceTitleField.setToolTipText("Nhập tiêu đề thông báo phát đến toàn bộ máy trạm đang mở");
+        announceContentArea.setLineWrap(true);
+        announceContentArea.setWrapStyleWord(true);
+        announceContentArea.setToolTipText("Nhập nội dung chi tiết của thông báo toàn trường");
+
+        gbc.gridx = 0;
+        gbc.gridy = 0;
+        gbc.weightx = 0;
+        gbc.fill = GridBagConstraints.NONE;
+        formPanel.add(new JLabel("Tiêu đề:"), gbc);
+
+        gbc.gridx = 1;
+        gbc.weightx = 1.0;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        formPanel.add(announceTitleField, gbc);
+
+        gbc.gridx = 0;
+        gbc.gridy = 1;
+        gbc.weightx = 0;
+        gbc.fill = GridBagConstraints.NONE;
+        formPanel.add(new JLabel("Nội dung:"), gbc);
+
+        gbc.gridx = 1;
+        gbc.weightx = 1.0;
+        gbc.weighty = 1.0;
+        gbc.fill = GridBagConstraints.BOTH;
+        formPanel.add(new JScrollPane(announceContentArea), gbc);
+
+        JPanel announceBtnBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 2));
+        announceButton.setToolTipText("Gửi lệnh ANNOUNCE lên Server để phát thông báo tới toàn bộ Client");
+        announceButton.addActionListener(e -> onSendAnnouncement());
+        announceBtnBar.add(announceButton);
+
+        announcePanel.add(formPanel, BorderLayout.CENTER);
+        announcePanel.add(announceBtnBar, BorderLayout.SOUTH);
+
+        // Nửa dưới: JTable client online (IP:port) + JLabel thống kê + JButton Làm mới (Timer 5s tự làm mới)
+        JPanel statsPanel = new JPanel(new BorderLayout(6, 6));
+        statsPanel.setBorder(BorderFactory.createTitledBorder("Giám sát kết nối & Thống kê Server (Tự động làm mới mỗi 5 giây)"));
+
+        JPanel statsHeader = new JPanel(new BorderLayout(8, 4));
+        statsHeader.add(serverStatsLabel, BorderLayout.WEST);
+
+        refreshStatsButton.setToolTipText("Gửi lệnh GET_SERVER_STATS để cập nhật ngay danh sách Client online và băng thông");
+        refreshStatsButton.addActionListener(e -> loadServerStats());
+        JPanel refreshBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        refreshBar.add(refreshStatsButton);
+        statsHeader.add(refreshBar, BorderLayout.EAST);
+
+        onlineClientsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        onlineClientsTable.setRowHeight(24);
+        onlineClientsTable.getTableHeader().setReorderingAllowed(false);
+        onlineClientsTable.getColumnModel().getColumn(0).setPreferredWidth(70);
+        onlineClientsTable.getColumnModel().getColumn(0).setMaxWidth(100);
+
+        statsPanel.add(statsHeader, BorderLayout.NORTH);
+        statsPanel.add(new JScrollPane(onlineClientsTable), BorderLayout.CENTER);
+
+        JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, announcePanel, statsPanel);
+        splitPane.setResizeWeight(0.45);
+        splitPane.setDividerLocation(240);
+
+        panel.add(splitPane, BorderLayout.CENTER);
+        return panel;
+    }
+
+    private void onSendAnnouncement() {
+        String title = announceTitleField.getText() == null ? "" : announceTitleField.getText().trim();
+        String content = announceContentArea.getText() == null ? "" : announceContentArea.getText().trim();
+
+        if (title.isEmpty() || content.isEmpty()) {
+            showMessage("Vui lòng nhập đầy đủ Tiêu đề và Nội dung thông báo",
+                    "Thiếu thông tin", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        announceButton.setEnabled(false);
+        lastSentAnnouncementAtMs = System.currentTimeMillis();
+
+        new SwingWorker<Response, Void>() {
+            private Exception error;
+
+            @Override
+            protected Response doInBackground() {
+                try {
+                    Map<String, Object> payload = new HashMap<>();
+                    payload.put("title", title);
+                    payload.put("content", content);
+                    return client.send(CommandType.ANNOUNCE, payload);
+                } catch (Exception ex) {
+                    error = ex;
+                    return null;
+                }
+            }
+
+            @Override
+            protected void done() {
+                announceButton.setEnabled(true);
+                try {
+                    Response resp = get();
+                    if (error != null || resp == null) {
+                        showMessage("Lỗi khi phát thông báo: " + (error != null ? error.getMessage() : "Không có phản hồi"),
+                                "Lỗi kết nối", JOptionPane.ERROR_MESSAGE);
+                        return;
+                    }
+                    if (resp.isOk()) {
+                        announceTitleField.setText("");
+                        announceContentArea.setText("");
+                        loadUsersAndAudits();
+                        loadServerStats();
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : "Đã phát thông báo toàn trường thành công",
+                                "Phát thông báo thành công", JOptionPane.INFORMATION_MESSAGE);
+                    } else {
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : "Không thể phát thông báo",
+                                "Lỗi", JOptionPane.ERROR_MESSAGE);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }.execute();
+    }
+
+    public void loadServerStats() {
+        if (client == null || !client.isConnected()) return;
+
+        new SwingWorker<ServerStats, Void>() {
+            @Override
+            protected ServerStats doInBackground() {
+                try {
+                    Response resp = client.send(CommandType.GET_SERVER_STATS);
+                    if (resp != null && resp.isOk() && resp.getData() instanceof ServerStats stats) {
+                        return stats;
+                    }
+                } catch (Exception ignored) {
+                }
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    ServerStats stats = get();
+                    if (stats == null) return;
+
+                    long sentBytes = Math.max(0L, stats.getTotalBytesSent());
+                    long sentKb = sentBytes == 0 ? 0 : Math.max(1L, sentBytes / 1024L);
+                    serverStatsLabel.setText("Online: " + stats.getOnlineClients()
+                            + " · Ping TB: " + stats.getAvgPingMs() + " ms"
+                            + " · Đã gửi: " + sentKb + " KB");
+
+                    onlineClientsTableModel.setRowCount(0);
+                    List<String> addrs = stats.getClientAddresses();
+                    if (addrs != null) {
+                        for (int i = 0; i < addrs.size(); i++) {
+                            onlineClientsTableModel.addRow(new Object[]{i + 1, addrs.get(i)});
+                        }
                     }
                 } catch (Exception ignored) {
                 }
