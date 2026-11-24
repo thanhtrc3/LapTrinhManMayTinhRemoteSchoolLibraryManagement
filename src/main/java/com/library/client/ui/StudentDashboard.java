@@ -155,6 +155,7 @@ public class StudentDashboard extends JFrame {
     private void initFrame() {
         setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
         setSize(900, 600);
+        setMinimumSize(new Dimension(760, 480));
         setLocationRelativeTo(null);
         setLayout(new BorderLayout());
 

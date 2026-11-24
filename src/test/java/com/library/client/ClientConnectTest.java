@@ -4,7 +4,9 @@ import com.library.client.config.ClientConfig;
 import com.library.client.net.LibraryClient;
 import com.library.client.net.MulticastClientListener;
 import com.library.client.net.UdpDiscoveryClient;
+import com.library.client.ui.LibrarianDashboard;
 import com.library.client.ui.QRCodeDialog;
+import com.library.client.ui.StudentDashboard;
 import com.library.common.model.*;
 import com.library.common.net.CommandType;
 import com.library.common.net.EventType;
@@ -22,6 +24,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import javax.swing.*;
+import java.awt.*;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.ObjectInputStream;
@@ -572,6 +576,58 @@ public class ClientConnectTest {
             assertTrue(pdfContent.startsWith("%PDF-1.4"), "File tải về phải là định dạng PDF hợp lệ mở được bằng trình đọc PDF");
             assertArrayEquals(libraryService.getEbook(1, true), Files.readAllBytes(savedPdf),
                     "Tải từ localhost (127.0.0.1) phải nhận bản FULL E-BOOK");
+        }
+    }
+
+    @Test
+    void testUiStandardsDimensionsTooltipsAndTableHeaders() throws Exception {
+        if (GraphicsEnvironment.isHeadless()) {
+            return;
+        }
+        User student = new User("sv001", "123", "Nguyễn Văn An", Role.STUDENT, "sv001@student.edu.vn", 3, 0, false);
+        User admin = new User("admin", "admin123", "Thủ thư", Role.LIBRARIAN, "admin@library.edu.vn", 3, 0, false);
+
+        SwingUtilities.invokeAndWait(() -> {
+            StudentDashboard studentDash = new StudentDashboard(null, student);
+            LibrarianDashboard librarianDash = new LibrarianDashboard(null, admin);
+            try {
+                // Kiểm tra kích thước chuẩn theo B12: StudentDashboard 900x600, LibrarianDashboard 1000x650
+                assertEquals(900, studentDash.getWidth());
+                assertEquals(600, studentDash.getHeight());
+                assertEquals(1000, librarianDash.getWidth());
+                assertEquals(650, librarianDash.getHeight());
+
+                // Kiểm tra mọi JButton đều có tooltip 1 dòng và mọi JTable đều có tiêu đề cột
+                assertAllButtonsAndTablesCompliant(studentDash.getContentPane());
+                assertAllButtonsAndTablesCompliant(librarianDash.getContentPane());
+            } finally {
+                studentDash.dispose();
+                librarianDash.dispose();
+            }
+        });
+    }
+
+    private static void assertAllButtonsAndTablesCompliant(Container root) {
+        for (Component comp : root.getComponents()) {
+            if (comp instanceof JButton btn) {
+                String text = btn.getText();
+                // Bỏ qua các nút mũi tên nội bộ của JComboBox / JSpinner / JScrollBar
+                if (text != null && !text.isBlank()) {
+                    assertNotNull(btn.getToolTipText(), "Nút '" + text + "' phải có tooltip 1 dòng");
+                    assertFalse(btn.getToolTipText().isBlank(), "Tooltip của nút '" + text + "' không được rỗng");
+                    assertFalse(btn.getToolTipText().contains("\n"), "Tooltip của nút '" + text + "' chỉ được 1 dòng");
+                }
+            } else if (comp instanceof JTable table) {
+                assertTrue(table.getColumnCount() > 0, "Mọi JTable phải có cột");
+                for (int i = 0; i < table.getColumnCount(); i++) {
+                    String header = table.getColumnName(i);
+                    assertNotNull(header);
+                    assertFalse(header.isBlank(), "Cột " + i + " của JTable phải có tiêu đề");
+                }
+            }
+            if (comp instanceof Container child) {
+                assertAllButtonsAndTablesCompliant(child);
+            }
         }
     }
 

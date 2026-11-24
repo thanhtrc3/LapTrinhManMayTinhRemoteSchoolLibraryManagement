@@ -168,6 +168,7 @@ public class LibrarianDashboard extends JFrame {
     private void initFrame() {
         setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
         setSize(1000, 650);
+        setMinimumSize(new Dimension(840, 520));
         setLocationRelativeTo(null);
         setLayout(new BorderLayout());
 
@@ -288,6 +289,7 @@ public class LibrarianDashboard extends JFrame {
         copiesPanel.add(new JScrollPane(copiesTable), BorderLayout.CENTER);
 
         JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, booksPanel, copiesPanel);
+        splitPane.setContinuousLayout(true);
         splitPane.setResizeWeight(0.62);
         splitPane.setDividerLocation(310);
 
@@ -1062,6 +1064,7 @@ public class LibrarianDashboard extends JFrame {
         lowerPanel.add(new JScrollPane(auditTable), BorderLayout.CENTER);
 
         JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, upperPanel, lowerPanel);
+        splitPane.setContinuousLayout(true);
         splitPane.setResizeWeight(0.5);
         splitPane.setDividerLocation(270);
 
@@ -1411,6 +1414,7 @@ public class LibrarianDashboard extends JFrame {
         statsPanel.add(new JScrollPane(onlineClientsTable), BorderLayout.CENTER);
 
         JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, announcePanel, statsPanel);
+        splitPane.setContinuousLayout(true);
         splitPane.setResizeWeight(0.45);
         splitPane.setDividerLocation(240);
 

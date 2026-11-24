@@ -142,11 +142,16 @@ public class LoginFrame extends JFrame {
         passwordField.setEnabled(enabled);
     }
 
+    private void resetStatusLabel(String text) {
+        Color defaultFg = UIManager.getColor("Label.foreground");
+        statusLabel.setForeground(defaultFg != null ? defaultFg : Color.BLACK);
+        statusLabel.setText(text);
+    }
+
     private void onPingTest() {
         String host = resolveCurrentHost();
         int port = resolveCurrentPort();
-        statusLabel.setForeground(Color.DARK_GRAY);
-        statusLabel.setText("Đang kiểm tra kết nối...");
+        resetStatusLabel("Đang kiểm tra kết nối...");
         setControlsEnabled(false);
 
         new SwingWorker<Boolean, Void>() {
@@ -180,8 +185,7 @@ public class LoginFrame extends JFrame {
 
     private void onDiscoverLan() {
         int port = resolveCurrentPort();
-        statusLabel.setForeground(Color.DARK_GRAY);
-        statusLabel.setText("Đang tìm Server trong LAN...");
+        resetStatusLabel("Đang tìm Server trong LAN...");
         setControlsEnabled(false);
 
         new SwingWorker<String, Void>() {
@@ -242,8 +246,7 @@ public class LoginFrame extends JFrame {
         String host = resolveCurrentHost();
         int port = resolveCurrentPort();
         setControlsEnabled(false);
-        statusLabel.setForeground(Color.DARK_GRAY);
-        statusLabel.setText("Đang đăng nhập...");
+        resetStatusLabel("Đang đăng nhập...");
 
         new SwingWorker<LoginAttemptResult, Void>() {
             @Override
