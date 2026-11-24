@@ -551,6 +551,30 @@ public class ClientConnectTest {
         }
     }
 
+    @Test
+    void testDownloadEbookFromLocalhostWritesValidPdfFile() throws Exception {
+        try (LibraryClient studentClient = new LibraryClient()) {
+            studentClient.connect("127.0.0.1", mockServer.getPort());
+            assertTrue(studentClient.login("sv001", "123").isOk());
+
+            Response ebookResp = studentClient.send(CommandType.DOWNLOAD_EBOOK, Map.of("bookId", 1));
+            assertTrue(ebookResp.isOk());
+            assertTrue(ebookResp.getData() instanceof byte[]);
+            byte[] pdfBytes = (byte[]) ebookResp.getData();
+            assertTrue(pdfBytes.length > 0);
+
+            Path savedPdf = tempDir.resolve("downloads").resolve("1_full.pdf");
+            Files.createDirectories(savedPdf.getParent());
+            Files.write(savedPdf, pdfBytes);
+
+            assertTrue(Files.exists(savedPdf));
+            String pdfContent = new String(Files.readAllBytes(savedPdf), StandardCharsets.ISO_8859_1);
+            assertTrue(pdfContent.startsWith("%PDF-1.4"), "File tải về phải là định dạng PDF hợp lệ mở được bằng trình đọc PDF");
+            assertArrayEquals(libraryService.getEbook(1, true), Files.readAllBytes(savedPdf),
+                    "Tải từ localhost (127.0.0.1) phải nhận bản FULL E-BOOK");
+        }
+    }
+
     /**
      * Server TCP giả lập nối với LibraryService thật và hỗ trợ Realtime Broadcast cho nhiều Client.
      */
@@ -756,6 +780,16 @@ public class ClientConnectTest {
                                             "Không tìm thấy bản sao với mã: " + barcode, null);
                                 } else {
                                     resp = new Response(req.getRequestId(), ResponseStatus.OK, "OK", copy);
+                                }
+                            }
+                            case DOWNLOAD_EBOOK -> {
+                                int bookId = ((Number) p.get("bookId")).intValue();
+                                boolean isLocal = s.getInetAddress().isSiteLocalAddress() || s.getInetAddress().isLoopbackAddress();
+                                byte[] bytes = service.getEbook(bookId, isLocal);
+                                if (bytes == null || bytes.length == 0) {
+                                    resp = new Response(req.getRequestId(), ResponseStatus.NOT_FOUND, "Không tìm thấy file E-Book", null);
+                                } else {
+                                    resp = new Response(req.getRequestId(), ResponseStatus.OK, "Tải E-Book thành công", bytes);
                                 }
                             }
                             default -> resp = new Response(req.getRequestId(), ResponseStatus.ERROR, "Chưa hỗ trợ", null);

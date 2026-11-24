@@ -59,6 +59,7 @@ public class StudentDashboard extends JFrame {
     private final JButton borrowButton;
     private final JButton reserveButton;
     private final JButton downloadEbookButton;
+    private final JProgressBar ebookProgressBar;
 
     private final List<Book> currentBooks = new ArrayList<>();
     private final Set<String> knownCategories = new LinkedHashSet<>();
@@ -109,6 +110,7 @@ public class StudentDashboard extends JFrame {
         this.borrowButton = new JButton("Mượn");
         this.reserveButton = new JButton("Đặt trước");
         this.downloadEbookButton = new JButton("Tải E-Book");
+        this.ebookProgressBar = new JProgressBar(0, 100);
 
         // Khởi tạo thành phần Tab 2
         this.borrowsTableModel = createNonEditableModel("Tựa", "Mã bản sao", "Ngày mượn", "Hạn trả", "Trạng thái", "Gia hạn");
@@ -247,6 +249,13 @@ public class StudentDashboard extends JFrame {
             }
         });
 
+        JPanel bottomBar = new JPanel(new BorderLayout(12, 4));
+        ebookProgressBar.setStringPainted(true);
+        ebookProgressBar.setValue(0);
+        ebookProgressBar.setString("Sẵn sàng tải E-Book");
+        ebookProgressBar.setPreferredSize(new Dimension(280, 24));
+        ebookProgressBar.setVisible(false);
+
         JPanel actionPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
         borrowButton.setToolTipText("Mượn cuốn sách đang chọn (tùy chọn 1-30 ngày)");
         reserveButton.setToolTipText("Đặt trước sách khi đã hết bản sao khả dụng trong kho");
@@ -259,6 +268,9 @@ public class StudentDashboard extends JFrame {
         actionPanel.add(borrowButton);
         actionPanel.add(reserveButton);
         actionPanel.add(downloadEbookButton);
+
+        bottomBar.add(ebookProgressBar, BorderLayout.WEST);
+        bottomBar.add(actionPanel, BorderLayout.EAST);
 
         searchButton.addActionListener(e -> loadBooks(true));
         searchField.addActionListener(e -> loadBooks(true));
@@ -277,7 +289,7 @@ public class StudentDashboard extends JFrame {
 
         panel.add(filterPanel, BorderLayout.NORTH);
         panel.add(new JScrollPane(booksTable), BorderLayout.CENTER);
-        panel.add(actionPanel, BorderLayout.SOUTH);
+        panel.add(bottomBar, BorderLayout.SOUTH);
         return panel;
     }
 
@@ -717,17 +729,34 @@ public class StudentDashboard extends JFrame {
         final File targetFile = chooser.getSelectedFile();
         final int bookId = selected.getId();
         downloadEbookButton.setEnabled(false);
+        ebookProgressBar.setVisible(true);
+        ebookProgressBar.setValue(0);
+        ebookProgressBar.setString("Chuẩn bị tải E-Book...");
 
-        new SwingWorker<Response, Void>() {
+        new SwingWorker<Response, EbookProgressStep>() {
             private Exception error;
 
             @Override
             protected Response doInBackground() {
                 try {
+                    // Bước 1/3: Gửi yêu cầu
+                    publish(new EbookProgressStep(33, "Bước 1/3: Đang gửi yêu cầu..."));
+                    Thread.sleep(120);
+
                     Map<String, Object> payload = new HashMap<>();
                     payload.put("bookId", bookId);
                     Response resp = client.send(CommandType.DOWNLOAD_EBOOK, payload);
+
+                    // Bước 2/3: Nhận dữ liệu
+                    publish(new EbookProgressStep(66, "Bước 2/3: Đang nhận dữ liệu..."));
+                    Thread.sleep(120);
+
                     if (resp != null && resp.isOk() && resp.getData() instanceof byte[] bytes && bytes.length > 0) {
+                        // Bước 3/3: Ghi đĩa
+                        publish(new EbookProgressStep(100, "Bước 3/3: Đang ghi đĩa..."));
+                        if (targetFile.getParentFile() != null) {
+                            Files.createDirectories(targetFile.getParentFile().toPath());
+                        }
                         Files.write(targetFile.toPath(), bytes);
                     }
                     return resp;
@@ -738,19 +767,35 @@ public class StudentDashboard extends JFrame {
             }
 
             @Override
+            protected void process(List<EbookProgressStep> chunks) {
+                if (!chunks.isEmpty()) {
+                    EbookProgressStep latest = chunks.get(chunks.size() - 1);
+                    ebookProgressBar.setValue(latest.percent);
+                    ebookProgressBar.setString(latest.label);
+                }
+            }
+
+            @Override
             protected void done() {
                 updateCatalogActionButtons();
                 try {
                     Response resp = get();
                     if (error != null || resp == null) {
+                        ebookProgressBar.setValue(0);
+                        ebookProgressBar.setString("Lỗi tải E-Book");
                         showMessage("Lỗi khi tải E-Book: " + (error != null ? error.getMessage() : "Không có phản hồi"),
                                 "Lỗi tải E-Book", JOptionPane.ERROR_MESSAGE);
                         return;
                     }
                     if (resp.isOk() && resp.getData() instanceof byte[] bytes && bytes.length > 0) {
+                        ebookProgressBar.setValue(100);
+                        ebookProgressBar.setString("Hoàn tất (" + bytes.length + " bytes)");
                         showMessage("Đã lưu E-Book (" + bytes.length + " bytes) tại:\n" + targetFile.getAbsolutePath(),
                                 "Tải E-Book thành công", JOptionPane.INFORMATION_MESSAGE);
+                        openPdfWithSystemViewer(targetFile);
                     } else {
+                        ebookProgressBar.setValue(0);
+                        ebookProgressBar.setString("Tải thất bại");
                         showMessage(resp.getMessage() != null ? resp.getMessage() : "Không có dữ liệu E-Book",
                                 "Tải E-Book thất bại", JOptionPane.ERROR_MESSAGE);
                     }
@@ -759,6 +804,25 @@ public class StudentDashboard extends JFrame {
                 }
             }
         }.execute();
+    }
+
+    public static void openPdfWithSystemViewer(File pdfFile) {
+        if (pdfFile == null || !pdfFile.exists() || GraphicsEnvironment.isHeadless()) {
+            return;
+        }
+        try {
+            if (Desktop.isDesktopSupported()) {
+                Desktop desktop = Desktop.getDesktop();
+                if (desktop.isSupported(Desktop.Action.OPEN)) {
+                    desktop.open(pdfFile);
+                }
+            }
+        } catch (Exception ex) {
+            System.err.println("[StudentDashboard] Không thể mở trình đọc PDF mặc định: " + ex.getMessage());
+        }
+    }
+
+    private record EbookProgressStep(int percent, String label) {
     }
 
     // =========================================================================
