@@ -17,16 +17,19 @@ import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.List;
 
 /**
  * Màn hình chính dành cho Thủ thư (1000x650).
- * - Tab 1 (Task B6): Quản lý sách & Bản sao (Thêm, Sửa, Xóa, Sửa số bản sao, Xem QR, bảng phụ bản sao).
- * - Tab 2 (Task B7): Quản lý mượn trả toàn trường (Tìm MSSV client-side, lọc Chỉ quá hạn, đếm Đang mượn/Quá hạn, Thu hồi/Trả).
+ * - Tab 1 (Task B6): Quản lý sách & Bản sao.
+ * - Tab 2 (Task B7): Quản lý mượn trả toàn trường.
+ * - Tab 3 (Task B8): Tài khoản, nhật ký & xử phạt (Bảng sinh viên, Thêm SV, Đặt lại mật khẩu, Mở khóa vi phạm, Bảng Audit mới nhất trên cùng).
  */
 public class LibrarianDashboard extends JFrame {
     private static final Color COLOR_OVERDUE_BG = new Color(200, 30, 30);
+    private static final DateTimeFormatter AUDIT_TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private final LibraryClient client;
     private final User currentUser;
@@ -59,6 +62,19 @@ public class LibrarianDashboard extends JFrame {
 
     private final List<BorrowRecord> allLoadedBorrows = new ArrayList<>();
     private final List<BorrowRecord> filteredBorrows = new ArrayList<>();
+
+    // Tab 3: Tài khoản, nhật ký & xử phạt
+    private final DefaultTableModel studentsTableModel;
+    private final JTable studentsTable;
+    private final JButton addStudentButton;
+    private final JButton resetPasswordButton;
+    private final JButton unblockUserButton;
+    private final JButton refreshUsersAuditButton;
+    private final DefaultTableModel auditTableModel;
+    private final JTable auditTable;
+
+    private final List<User> currentStudents = new ArrayList<>();
+
     private int openModalDialogs;
 
     public LibrarianDashboard(LibraryClient client, User currentUser) {
@@ -91,6 +107,16 @@ public class LibrarianDashboard extends JFrame {
         this.refreshAllBorrowsButton = new JButton("Làm mới");
         this.recallBorrowButton = new JButton("Thu hồi (Trả)");
 
+        // Tab 3
+        this.studentsTableModel = createNonEditableModel("MSSV", "Họ tên", "Email", "Vi phạm", "Trạng thái");
+        this.studentsTable = new JTable(studentsTableModel);
+        this.addStudentButton = new JButton("Thêm sinh viên");
+        this.resetPasswordButton = new JButton("Đặt lại mật khẩu");
+        this.unblockUserButton = new JButton("Mở khóa vi phạm");
+        this.refreshUsersAuditButton = new JButton("Làm mới");
+        this.auditTableModel = createNonEditableModel("Thời gian", "Hành động", "Người dùng", "Chi tiết");
+        this.auditTable = new JTable(auditTableModel);
+
         initFrame();
 
         if (this.client != null) {
@@ -99,6 +125,7 @@ public class LibrarianDashboard extends JFrame {
 
         loadBooks();
         loadAllBorrows();
+        loadUsersAndAudits();
     }
 
     private static DefaultTableModel createNonEditableModel(String... columns) {
@@ -118,7 +145,7 @@ public class LibrarianDashboard extends JFrame {
 
         tabbedPane.addTab("Quản lý sách & Bản sao", buildBooksManagementTab());
         tabbedPane.addTab("Quản lý mượn trả", buildBorrowsManagementTab());
-        tabbedPane.addTab("Tài khoản, nhật ký & xử phạt", new JPanel(new BorderLayout()));
+        tabbedPane.addTab("Tài khoản, nhật ký & xử phạt", buildAccountsAndAuditTab());
         tabbedPane.addTab("Giám sát & Loa thông báo", new JPanel(new BorderLayout()));
 
         tabbedPane.addChangeListener(e -> {
@@ -145,7 +172,7 @@ public class LibrarianDashboard extends JFrame {
         SwingUtilities.invokeLater(() -> {
             if (isAnyDialogOpen()) return;
             EventType type = event.getType();
-            if (type == EventType.BOOKS_CHANGED || type == EventType.BORROW_CHANGED) {
+            if (type == EventType.BOOKS_CHANGED || type == EventType.BORROW_CHANGED || type == EventType.VIOLATION_BLOCKED) {
                 refreshActiveTab();
             }
         });
@@ -157,6 +184,8 @@ public class LibrarianDashboard extends JFrame {
             loadBooks();
         } else if (idx == 1) {
             loadAllBorrows();
+        } else if (idx == 2) {
+            loadUsersAndAudits();
         }
     }
 
@@ -318,13 +347,8 @@ public class LibrarianDashboard extends JFrame {
                         Book b = books.get(i);
                         currentBooks.add(b);
                         booksTableModel.addRow(new Object[]{
-                                b.getId(),
-                                b.getTitle(),
-                                b.getAuthor(),
-                                b.getCategory(),
-                                b.getPublishYear(),
-                                b.getTotalCopies(),
-                                b.getAvailableCopies()
+                                b.getId(), b.getTitle(), b.getAuthor(), b.getCategory(),
+                                b.getPublishYear(), b.getTotalCopies(), b.getAvailableCopies()
                         });
                         if (prevBookId != null && b.getId() == prevBookId) {
                             rowToSelect = i;
@@ -379,11 +403,7 @@ public class LibrarianDashboard extends JFrame {
                     for (int i = 0; i < copies.size(); i++) {
                         BookCopy c = copies.get(i);
                         currentCopies.add(c);
-                        copiesTableModel.addRow(new Object[]{
-                                c.getCopyId(),
-                                c.getBarcode(),
-                                c.getStatus()
-                        });
+                        copiesTableModel.addRow(new Object[]{c.getCopyId(), c.getBarcode(), c.getStatus()});
                         if (prevCopyId != null && prevCopyId.equals(c.getCopyId())) {
                             rowToSelect = i;
                         }
@@ -909,6 +929,364 @@ public class LibrarianDashboard extends JFrame {
                                 "Thành công", JOptionPane.INFORMATION_MESSAGE);
                     } else {
                         showMessage(resp.getMessage() != null ? resp.getMessage() : "Không thể thu hồi sách",
+                                "Lỗi", JOptionPane.ERROR_MESSAGE);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }.execute();
+    }
+
+    // =========================================================================
+    // TAB 3: TÀI KHOẢN, NHẬT KÝ & XỬ PHẠT (Task B8)
+    // =========================================================================
+
+    private JPanel buildAccountsAndAuditTab() {
+        JPanel panel = new JPanel(new BorderLayout(8, 8));
+        panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+
+        // Nửa trên: Bảng sinh viên + 3 nút chức năng
+        studentsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        studentsTable.setRowHeight(24);
+        studentsTable.getTableHeader().setReorderingAllowed(false);
+
+        DefaultTableCellRenderer blockedRenderer = new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected,
+                                                           boolean hasFocus, int row, int column) {
+                Component c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+                int modelRow = table.convertRowIndexToModel(row);
+                boolean blocked = false;
+                if (modelRow >= 0 && modelRow < currentStudents.size()) {
+                    blocked = currentStudents.get(modelRow).isBlocked();
+                }
+                if (blocked) {
+                    c.setBackground(COLOR_OVERDUE_BG);
+                    c.setForeground(Color.WHITE);
+                } else if (isSelected) {
+                    c.setBackground(table.getSelectionBackground());
+                    c.setForeground(table.getSelectionForeground());
+                } else {
+                    c.setBackground(table.getBackground());
+                    c.setForeground(table.getForeground());
+                }
+                return c;
+            }
+        };
+
+        for (int i = 0; i < studentsTable.getColumnCount(); i++) {
+            studentsTable.getColumnModel().getColumn(i).setCellRenderer(blockedRenderer);
+        }
+
+        studentsTable.getSelectionModel().addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting()) {
+                updateStudentActionButtons();
+            }
+        });
+
+        JPanel studentBtnPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
+        addStudentButton.setToolTipText("Mở hộp thoại thêm tài khoản sinh viên mới");
+        resetPasswordButton.setToolTipText("Đặt lại mật khẩu mới cho sinh viên đang chọn");
+        unblockUserButton.setToolTipText("Mở khóa vi phạm (đặt lại số vi phạm về 0) cho sinh viên đang chọn");
+        refreshUsersAuditButton.setToolTipText("Tải lại danh sách tài khoản sinh viên và nhật ký hệ thống");
+
+        resetPasswordButton.setEnabled(false);
+        unblockUserButton.setEnabled(false);
+
+        addStudentButton.addActionListener(e -> onAddStudent());
+        resetPasswordButton.addActionListener(e -> onResetStudentPassword());
+        unblockUserButton.addActionListener(e -> onUnblockSelectedStudent());
+        refreshUsersAuditButton.addActionListener(e -> loadUsersAndAudits());
+
+        studentBtnPanel.add(refreshUsersAuditButton);
+        studentBtnPanel.add(addStudentButton);
+        studentBtnPanel.add(resetPasswordButton);
+        studentBtnPanel.add(unblockUserButton);
+
+        JPanel upperPanel = new JPanel(new BorderLayout(4, 4));
+        upperPanel.add(new JLabel("Danh sách tài khoản sinh viên (MSSV, Họ tên, Email, Vi phạm, Trạng thái):"), BorderLayout.NORTH);
+        upperPanel.add(new JScrollPane(studentsTable), BorderLayout.CENTER);
+        upperPanel.add(studentBtnPanel, BorderLayout.SOUTH);
+
+        // Nửa dưới: Bảng nhật ký hệ thống (AuditLog mới nhất trên cùng)
+        auditTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        auditTable.setRowHeight(22);
+        auditTable.getTableHeader().setReorderingAllowed(false);
+        auditTable.getColumnModel().getColumn(0).setPreferredWidth(150);
+        auditTable.getColumnModel().getColumn(1).setPreferredWidth(130);
+        auditTable.getColumnModel().getColumn(2).setPreferredWidth(110);
+        auditTable.getColumnModel().getColumn(3).setPreferredWidth(450);
+
+        JPanel lowerPanel = new JPanel(new BorderLayout(4, 4));
+        lowerPanel.add(new JLabel("Nhật ký hệ thống (Audit Log — mới nhất trên cùng):"), BorderLayout.NORTH);
+        lowerPanel.add(new JScrollPane(auditTable), BorderLayout.CENTER);
+
+        JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, upperPanel, lowerPanel);
+        splitPane.setResizeWeight(0.5);
+        splitPane.setDividerLocation(270);
+
+        panel.add(splitPane, BorderLayout.CENTER);
+        return panel;
+    }
+
+    public User getSelectedStudent() {
+        int viewRow = studentsTable.getSelectedRow();
+        if (viewRow < 0) return null;
+        int modelRow = studentsTable.convertRowIndexToModel(viewRow);
+        if (modelRow < 0 || modelRow >= currentStudents.size()) return null;
+        return currentStudents.get(modelRow);
+    }
+
+    private void updateStudentActionButtons() {
+        User selected = getSelectedStudent();
+        resetPasswordButton.setEnabled(selected != null);
+        unblockUserButton.setEnabled(selected != null && (selected.isBlocked() || selected.getViolationCount() > 0));
+    }
+
+    public void loadUsersAndAudits() {
+        if (client == null || !client.isConnected()) return;
+        final String prevUsername = getSelectedStudent() != null ? getSelectedStudent().getUsername() : null;
+
+        new SwingWorker<Void, Void>() {
+            private List<User> users = Collections.emptyList();
+            private List<AuditLog> audits = Collections.emptyList();
+
+            @Override
+            @SuppressWarnings("unchecked")
+            protected Void doInBackground() {
+                try {
+                    Response uResp = client.send(CommandType.GET_USERS);
+                    if (uResp != null && uResp.isOk() && uResp.getData() instanceof List<?> rawUsers) {
+                        users = (List<User>) rawUsers;
+                    }
+                    Response aResp = client.send(CommandType.GET_AUDIT_LOGS);
+                    if (aResp != null && aResp.isOk() && aResp.getData() instanceof List<?> rawAudits) {
+                        audits = new ArrayList<>((List<AuditLog>) rawAudits);
+                    }
+                } catch (Exception ignored) {
+                }
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                currentStudents.clear();
+                studentsTableModel.setRowCount(0);
+
+                int rowToSelect = -1;
+                for (User u : users) {
+                    if (u.getRole() != Role.STUDENT) {
+                        continue;
+                    }
+                    int idx = currentStudents.size();
+                    currentStudents.add(u);
+                    studentsTableModel.addRow(new Object[]{
+                            u.getUsername(),
+                            u.getFullName(),
+                            u.getEmail() != null ? u.getEmail() : "—",
+                            u.getViolationCount(),
+                            u.isBlocked() ? "Bị khóa" : "Bình thường"
+                    });
+                    if (prevUsername != null && prevUsername.equalsIgnoreCase(u.getUsername())) {
+                        rowToSelect = idx;
+                    }
+                }
+                if (rowToSelect >= 0 && rowToSelect < studentsTable.getRowCount()) {
+                    studentsTable.setRowSelectionInterval(rowToSelect, rowToSelect);
+                }
+                updateStudentActionButtons();
+
+                // Sắp xếp nhật ký mới nhất trên cùng
+                List<AuditLog> sortedAudits = new ArrayList<>(audits);
+                sortedAudits.sort((a, b) -> {
+                    if (a.getTimestamp() != null && b.getTimestamp() != null) {
+                        int cmp = b.getTimestamp().compareTo(a.getTimestamp());
+                        if (cmp != 0) return cmp;
+                    }
+                    return Long.compare(b.getId(), a.getId());
+                });
+
+                auditTableModel.setRowCount(0);
+                for (AuditLog log : sortedAudits) {
+                    auditTableModel.addRow(new Object[]{
+                            log.getTimestamp() != null ? log.getTimestamp().format(AUDIT_TIME_FMT) : "—",
+                            log.getAction(),
+                            log.getActorUsername(),
+                            log.getDetails()
+                    });
+                }
+            }
+        }.execute();
+    }
+
+    private void onAddStudent() {
+        JTextField usernameField = new JTextField(18);
+        JPasswordField passwordField = new JPasswordField(18);
+        JTextField fullNameField = new JTextField(18);
+        JTextField emailField = new JTextField(18);
+
+        JPanel form = new JPanel(new GridBagLayout());
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(5, 5, 5, 5);
+        gbc.anchor = GridBagConstraints.WEST;
+
+        gbc.gridx = 0; gbc.gridy = 0; form.add(new JLabel("Mã sinh viên (username):"), gbc);
+        gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; form.add(usernameField, gbc);
+        gbc.gridx = 0; gbc.gridy = 1; gbc.fill = GridBagConstraints.NONE; form.add(new JLabel("Mật khẩu:"), gbc);
+        gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; form.add(passwordField, gbc);
+        gbc.gridx = 0; gbc.gridy = 2; gbc.fill = GridBagConstraints.NONE; form.add(new JLabel("Họ và tên:"), gbc);
+        gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; form.add(fullNameField, gbc);
+        gbc.gridx = 0; gbc.gridy = 3; gbc.fill = GridBagConstraints.NONE; form.add(new JLabel("Email:"), gbc);
+        gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; form.add(emailField, gbc);
+
+        int choice = showConfirmDialog(form, "Thêm sinh viên mới", JOptionPane.OK_CANCEL_OPTION);
+        if (choice != JOptionPane.OK_OPTION) return;
+
+        final String username = usernameField.getText() == null ? "" : usernameField.getText().trim();
+        final String password = new String(passwordField.getPassword()).trim();
+        final String fullName = fullNameField.getText() == null ? "" : fullNameField.getText().trim();
+        final String email = emailField.getText() == null ? "" : emailField.getText().trim();
+
+        if (username.isEmpty() || password.isEmpty() || fullName.isEmpty()) {
+            showMessage("Vui lòng nhập đầy đủ Mã sinh viên, Mật khẩu và Họ tên",
+                    "Thiếu thông tin", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        new SwingWorker<Response, Void>() {
+            private Exception error;
+
+            @Override
+            protected Response doInBackground() {
+                try {
+                    Map<String, Object> payload = new HashMap<>();
+                    payload.put("username", username);
+                    payload.put("password", password);
+                    payload.put("fullName", fullName);
+                    payload.put("email", email);
+                    return client.send(CommandType.ADD_USER, payload);
+                } catch (Exception ex) {
+                    error = ex;
+                    return null;
+                }
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    Response resp = get();
+                    if (error != null || resp == null) {
+                        showMessage("Lỗi khi thêm sinh viên: " + (error != null ? error.getMessage() : "Không có phản hồi"),
+                                "Lỗi kết nối", JOptionPane.ERROR_MESSAGE);
+                        return;
+                    }
+                    if (resp.isOk()) {
+                        loadUsersAndAudits();
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : "Đã thêm sinh viên " + username,
+                                "Thành công", JOptionPane.INFORMATION_MESSAGE);
+                    } else {
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : "Không thể thêm sinh viên",
+                                "Lỗi thêm sinh viên", JOptionPane.ERROR_MESSAGE);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }.execute();
+    }
+
+    private void onResetStudentPassword() {
+        User selected = getSelectedStudent();
+        if (selected == null) return;
+
+        JPasswordField newPassField = new JPasswordField(18);
+        JPanel prompt = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+        prompt.add(new JLabel("Nhập mật khẩu mới cho " + selected.getUsername() + ":"));
+        prompt.add(newPassField);
+
+        int choice = showConfirmDialog(prompt, "Đặt lại mật khẩu", JOptionPane.OK_CANCEL_OPTION);
+        if (choice != JOptionPane.OK_OPTION) return;
+
+        final String newPassword = new String(newPassField.getPassword()).trim();
+        if (newPassword.isEmpty()) {
+            showMessage("Mật khẩu mới không được để trống", "Cảnh báo", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        final String targetUsername = selected.getUsername();
+
+        new SwingWorker<Response, Void>() {
+            private Exception error;
+
+            @Override
+            protected Response doInBackground() {
+                try {
+                    Map<String, Object> payload = new HashMap<>();
+                    payload.put("username", targetUsername);
+                    payload.put("password", newPassword);
+                    return client.send(CommandType.RESET_PASSWORD, payload);
+                } catch (Exception ex) {
+                    error = ex;
+                    return null;
+                }
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    Response resp = get();
+                    if (error != null || resp == null) {
+                        showMessage("Lỗi khi đặt lại mật khẩu: " + (error != null ? error.getMessage() : "Không có phản hồi"),
+                                "Lỗi kết nối", JOptionPane.ERROR_MESSAGE);
+                        return;
+                    }
+                    if (resp.isOk()) {
+                        showMessage("Đã đặt lại mật khẩu cho sinh viên " + targetUsername,
+                                "Thành công", JOptionPane.INFORMATION_MESSAGE);
+                    } else {
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : "Không thể đặt lại mật khẩu",
+                                "Lỗi", JOptionPane.ERROR_MESSAGE);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }.execute();
+    }
+
+    private void onUnblockSelectedStudent() {
+        User selected = getSelectedStudent();
+        if (selected == null) return;
+
+        final String targetUsername = selected.getUsername();
+        unblockUserButton.setEnabled(false);
+
+        new SwingWorker<Response, Void>() {
+            private Exception error;
+
+            @Override
+            protected Response doInBackground() {
+                try {
+                    return client.send(CommandType.UNBLOCK_USER, Map.of("username", targetUsername));
+                } catch (Exception ex) {
+                    error = ex;
+                    return null;
+                }
+            }
+
+            @Override
+            protected void done() {
+                updateStudentActionButtons();
+                try {
+                    Response resp = get();
+                    if (error != null || resp == null) {
+                        showMessage("Lỗi khi mở khóa tài khoản: " + (error != null ? error.getMessage() : "Không có phản hồi"),
+                                "Lỗi kết nối", JOptionPane.ERROR_MESSAGE);
+                        return;
+                    }
+                    if (resp.isOk()) {
+                        loadUsersAndAudits();
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : "Đã mở khóa vi phạm cho " + targetUsername,
+                                "Mở khóa thành công", JOptionPane.INFORMATION_MESSAGE);
+                    } else {
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : "Không thể mở khóa tài khoản",
                                 "Lỗi", JOptionPane.ERROR_MESSAGE);
                     }
                 } catch (Exception ignored) {
