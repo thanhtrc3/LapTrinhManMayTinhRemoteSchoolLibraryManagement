@@ -3,6 +3,7 @@ package com.library.client;
 import com.library.client.config.ClientConfig;
 import com.library.client.net.LibraryClient;
 import com.library.client.net.UdpDiscoveryClient;
+import com.library.client.ui.QRCodeDialog;
 import com.library.common.model.*;
 import com.library.common.net.CommandType;
 import com.library.common.net.EventType;
@@ -26,6 +27,7 @@ import java.net.DatagramSocket;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.HashMap;
@@ -129,7 +131,6 @@ public class ClientConnectTest {
             client.connect("127.0.0.1", mockServer.getPort());
             assertTrue(client.login("sv001", "123").isOk());
 
-            // Mượn sách sẽ kích hoạt RealtimeEvent BOOKS_CHANGED song song với Response
             Response resp = client.send(CommandType.BORROW, Map.of("bookId", 1, "days", 14));
             assertEquals(ResponseStatus.OK, resp.getStatus());
             assertTrue(eventLatch.await(2, TimeUnit.SECONDS), "Phải nhận được RealtimeEvent qua listener");
@@ -171,7 +172,6 @@ public class ClientConnectTest {
             client.connect("127.0.0.1", mockServer.getPort());
             assertTrue(client.login("sv001", "123").isOk());
 
-            // 1. Gõ "lap trinh" ra sách Lập trình mạng máy tính (3 bản sao)
             Map<String, Object> searchPayload = new HashMap<>();
             searchPayload.put("keyword", "lap trinh");
             searchPayload.put("category", null);
@@ -183,7 +183,6 @@ public class ClientConnectTest {
             Book netBook = found.stream().filter(b -> b.getId() == 1).findFirst().orElseThrow();
             assertEquals(3, netBook.getAvailableCopies());
 
-            // 2. Mượn 1 cuốn (14 ngày) -> số "Còn" giảm từ 3 xuống 2
             Response borrowResp = client.send(CommandType.BORROW, Map.of("bookId", 1, "days", 14));
             assertTrue(borrowResp.isOk());
             assertTrue(borrowResp.getData() instanceof BorrowRecord);
@@ -193,11 +192,9 @@ public class ClientConnectTest {
                     .filter(b -> b.getId() == 1).findFirst().orElseThrow();
             assertEquals(2, afterBorrow.getAvailableCopies());
 
-            // 3. Hai sinh viên khác mượn nốt 2 bản còn lại -> kho về 0
             libraryService.borrowBook("sv002", 1, 14);
             libraryService.borrowBook("sv003", 1, 14);
 
-            // 4. Sinh viên thứ 4 bấm Mượn -> nhận OUT_OF_STOCK, sau đó bấm Đặt trước -> OK
             libraryService.addUser("sv004", "123", "Sinh viên 4", "sv4@student.edu.vn");
             assertTrue(client.login("sv004", "123").isOk());
 
@@ -217,7 +214,6 @@ public class ClientConnectTest {
             client.connect("127.0.0.1", mockServer.getPort());
             assertTrue(client.login("sv001", "123").isOk());
 
-            // 1. Mượn sách -> xuất hiện ở GET_MY_BORROWS với trạng thái BORROWING
             Response borrowResp = client.send(CommandType.BORROW, Map.of("bookId", 1, "days", 14));
             assertTrue(borrowResp.isOk());
             BorrowRecord borrowed = (BorrowRecord) borrowResp.getData();
@@ -229,7 +225,6 @@ public class ClientConnectTest {
                     .toList();
             assertEquals(1, activeBorrows.size());
 
-            // 2. Gia hạn (+7 ngày) 2 lần thành công, lần 3 bị từ chối kèm message từ server
             Response renew1 = client.send(CommandType.RENEW, Map.of("borrowRecordId", borrowed.getId()));
             assertTrue(renew1.isOk());
             assertEquals(initialDue.plusDays(7), ((BorrowRecord) renew1.getData()).getDueDate());
@@ -242,7 +237,6 @@ public class ClientConnectTest {
             assertFalse(renew3.isOk());
             assertTrue(renew3.getMessage().contains("tối đa"));
 
-            // 3. Trả sách -> biến mất khỏi danh sách đang mượn của Tab 2
             Response returnResp = client.send(CommandType.RETURN, Map.of("copyId", borrowed.getCopyId()));
             assertTrue(returnResp.isOk());
 
@@ -252,7 +246,6 @@ public class ClientConnectTest {
                     .toList();
             assertTrue(activeAfterReturn.isEmpty(), "Trả xong sách phải biến mất khỏi danh sách đang mượn ở Tab 2");
 
-            // 4. Đặt trước khi hết sách và Hủy đặt trước ở Tab 3
             libraryService.borrowBook("sv001", 2, 14);
             libraryService.borrowBook("sv002", 2, 14);
             libraryService.borrowBook("sv003", 2, 14);
@@ -291,13 +284,11 @@ public class ClientConnectTest {
                 }
             });
 
-            // Client 1 mượn sách 1 -> Client 2 nhận sự kiện BOOKS_CHANGED trong < 1s mà không cần bấm gì
             Response borrowResp = client1.send(CommandType.BORROW, Map.of("bookId", 1, "days", 14));
             assertTrue(borrowResp.isOk());
             assertTrue(client2BooksChangedLatch.await(1, TimeUnit.SECONDS),
                     "Client 2 phải nhận được sự kiện BOOKS_CHANGED trong vòng 1 giây khi Client 1 mượn sách");
 
-            // Client 2 tải lại danh sách sách thấy số lượng sách 1 đã giảm từ 3 xuống 2
             Map<String, Object> searchAll = new HashMap<>();
             searchAll.put("keyword", null);
             searchAll.put("category", null);
@@ -307,7 +298,6 @@ public class ClientConnectTest {
                     .filter(b -> b.getId() == 1).findFirst().orElseThrow();
             assertEquals(2, book1OnClient2.getAvailableCopies());
 
-            // Kiểm tra Tab 4 Gợi ý (GET_RECOMMENDATIONS) sau khi tìm kiếm thể loại "Toán học"
             client1.send(CommandType.RECORD_SEARCH, Map.of("keyword", "toan", "category", "Toán học"));
             client1.send(CommandType.RECORD_SEARCH, Map.of("keyword", "roi rac", "category", "Toán học"));
             Response recResp = client1.send(CommandType.GET_RECOMMENDATIONS);
@@ -315,6 +305,60 @@ public class ClientConnectTest {
             List<Book> recs = (List<Book>) recResp.getData();
             assertFalse(recs.isEmpty());
             assertEquals("Toán học", recs.get(0).getCategory());
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testLibrarianBookCatalogCopiesQrAndBorrowRecallFlow() throws Exception {
+        try (LibraryClient adminClient = new LibraryClient()) {
+            adminClient.connect("127.0.0.1", mockServer.getPort());
+            assertTrue(adminClient.login("admin", "admin123").isOk());
+
+            // 1. B6: Thêm sách 2 bản sao -> kiểm tra 3 cột số (Năm=2025, Tổng=2, Còn=2) và 2 bản sao BK06-C01, BK06-C02
+            Map<String, Object> addPayload = new HashMap<>();
+            addPayload.put("title", "Kỹ thuật lập trình");
+            addPayload.put("author", "Trần Đan Thư");
+            addPayload.put("category", "Lập trình");
+            addPayload.put("publishYear", 2025);
+            addPayload.put("copies", 2);
+            Response addResp = adminClient.send(CommandType.ADD_BOOK, addPayload);
+            assertTrue(addResp.isOk());
+            Book added = (Book) addResp.getData();
+            assertEquals(2025, added.getPublishYear());
+            assertEquals(2, added.getTotalCopies());
+            assertEquals(2, added.getAvailableCopies());
+
+            Response copiesResp = adminClient.send(CommandType.GET_COPIES, Map.of("bookId", added.getId()));
+            assertTrue(copiesResp.isOk());
+            List<BookCopy> copies = (List<BookCopy>) copiesResp.getData();
+            assertEquals(2, copies.size());
+            assertEquals("BK06-C01", copies.get(0).getCopyId());
+
+            // Lưu mã QR ra file .txt (B6)
+            Path qrFile = QRCodeDialog.saveQrToFile(tempDir.resolve("qr"), copies.get(0).getCopyId(), copies.get(0).getQrData());
+            assertTrue(Files.exists(qrFile));
+            assertEquals("LIB|BK06-C01|BC-BK06-C01", Files.readString(qrFile, StandardCharsets.UTF_8));
+
+            // 2. B6: Sinh viên mượn 1 bản sao -> Xóa sách đang mượn bị chặn với message từ server
+            BorrowRecord activeBorrow = libraryService.borrowBook("sv001", added.getId(), 14);
+            Response deleteBlocked = adminClient.send(CommandType.DELETE_BOOK, Map.of("bookId", added.getId()));
+            assertFalse(deleteBlocked.isOk());
+            assertTrue(deleteBlocked.getMessage().contains("Không thể xóa sách"));
+
+            // 3. B7: Thủ thư xem GET_ALL_BORROWS và bấm Thu hồi (Trả) -> phiếu chuyển sang RETURNED
+            Response allBorrowsResp = adminClient.send(CommandType.GET_ALL_BORROWS);
+            assertTrue(allBorrowsResp.isOk());
+            List<BorrowRecord> allBorrows = (List<BorrowRecord>) allBorrowsResp.getData();
+            assertEquals(1, allBorrows.size());
+
+            Response recallResp = adminClient.send(CommandType.RETURN, Map.of("copyId", activeBorrow.getCopyId()));
+            assertTrue(recallResp.isOk());
+            assertEquals(BorrowStatus.RETURNED, ((BorrowRecord) recallResp.getData()).getStatus());
+
+            // Sau khi thu hồi xong thì xóa sách thành công
+            Response deleteOk = adminClient.send(CommandType.DELETE_BOOK, Map.of("bookId", added.getId()));
+            assertTrue(deleteOk.isOk());
         }
     }
 
@@ -398,6 +442,43 @@ public class ClientConnectTest {
                                 resp = new Response(req.getRequestId(), ResponseStatus.OK, "OK",
                                         service.searchBooks(kw, cat, avail));
                             }
+                            case GET_COPIES -> {
+                                int bookId = ((Number) p.get("bookId")).intValue();
+                                resp = new Response(req.getRequestId(), ResponseStatus.OK, "OK",
+                                        service.getCopies(bookId));
+                            }
+                            case ADD_BOOK -> {
+                                Book b = service.addBook(
+                                        (String) p.get("title"),
+                                        (String) p.get("author"),
+                                        (String) p.get("category"),
+                                        ((Number) p.get("publishYear")).intValue(),
+                                        ((Number) p.get("copies")).intValue()
+                                );
+                                resp = new Response(req.getRequestId(), ResponseStatus.OK, "Thêm sách thành công", b);
+                            }
+                            case UPDATE_BOOK -> {
+                                Book b = service.updateBook(
+                                        ((Number) p.get("bookId")).intValue(),
+                                        (String) p.get("title"),
+                                        (String) p.get("author"),
+                                        (String) p.get("category"),
+                                        ((Number) p.get("publishYear")).intValue()
+                                );
+                                resp = new Response(req.getRequestId(), ResponseStatus.OK, "Cập nhật sách thành công", b);
+                            }
+                            case DELETE_BOOK -> {
+                                service.deleteBook(((Number) p.get("bookId")).intValue());
+                                resp = new Response(req.getRequestId(), ResponseStatus.OK, "Đã xóa sách", null);
+                            }
+                            case ADD_COPY -> {
+                                BookCopy c = service.addCopy(((Number) p.get("bookId")).intValue());
+                                resp = new Response(req.getRequestId(), ResponseStatus.OK, "Đã thêm bản sao", c);
+                            }
+                            case REMOVE_COPY -> {
+                                service.removeCopy((String) p.get("copyId"));
+                                resp = new Response(req.getRequestId(), ResponseStatus.OK, "Đã xóa bản sao", null);
+                            }
                             case RECORD_SEARCH -> {
                                 if (session.user != null) {
                                     service.recordSearch(session.user.getUsername(), (String) p.get("keyword"), (String) p.get("category"));
@@ -439,6 +520,10 @@ public class ClientConnectTest {
                                     service.getBorrowsByStudent(session.user.getUsername()));
                             case GET_MY_RESERVATIONS -> resp = new Response(req.getRequestId(), ResponseStatus.OK, "OK",
                                     service.getReservationsByStudent(session.user.getUsername()));
+                            case GET_ALL_BORROWS -> resp = new Response(req.getRequestId(), ResponseStatus.OK, "OK",
+                                    service.getAllBorrows());
+                            case GET_ALL_RESERVATIONS -> resp = new Response(req.getRequestId(), ResponseStatus.OK, "OK",
+                                    service.getAllReservations());
                             default -> resp = new Response(req.getRequestId(), ResponseStatus.ERROR, "Chưa hỗ trợ", null);
                         }
                     } catch (LibraryException ex) {

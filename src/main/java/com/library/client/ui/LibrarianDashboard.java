@@ -1,29 +1,37 @@
 package com.library.client.ui;
 
 import com.library.client.net.LibraryClient;
-import com.library.common.model.Book;
-import com.library.common.model.BookCopy;
-import com.library.common.model.CopyStatus;
-import com.library.common.model.User;
+import com.library.client.net.RealtimeListener;
+import com.library.common.model.*;
 import com.library.common.net.CommandType;
+import com.library.common.net.EventType;
+import com.library.common.net.RealtimeEvent;
 import com.library.common.net.Response;
 
 import javax.swing.*;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
+import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.List;
 
 /**
  * Màn hình chính dành cho Thủ thư (1000x650).
- * Tab 1 (Task B6): Quản lý sách & Bản sao (Thêm, Sửa, Xóa, Sửa số bản sao, Xem QR, bảng phụ bản sao).
+ * - Tab 1 (Task B6): Quản lý sách & Bản sao (Thêm, Sửa, Xóa, Sửa số bản sao, Xem QR, bảng phụ bản sao).
+ * - Tab 2 (Task B7): Quản lý mượn trả toàn trường (Tìm MSSV client-side, lọc Chỉ quá hạn, đếm Đang mượn/Quá hạn, Thu hồi/Trả).
  */
 public class LibrarianDashboard extends JFrame {
+    private static final Color COLOR_OVERDUE_BG = new Color(200, 30, 30);
+
     private final LibraryClient client;
     private final User currentUser;
     private final JTabbedPane tabbedPane;
+    private final RealtimeListener realtimeListener;
 
     // Tab 1: Quản lý sách & Bản sao
     private final DefaultTableModel booksTableModel;
@@ -40,12 +48,27 @@ public class LibrarianDashboard extends JFrame {
     private final List<Book> currentBooks = new ArrayList<>();
     private final List<BookCopy> currentCopies = new ArrayList<>();
 
+    // Tab 2: Quản lý mượn trả
+    private final JTextField studentFilterField;
+    private final JCheckBox onlyOverdueCheck;
+    private final JLabel borrowStatsLabel;
+    private final DefaultTableModel allBorrowsTableModel;
+    private final JTable allBorrowsTable;
+    private final JButton refreshAllBorrowsButton;
+    private final JButton recallBorrowButton;
+
+    private final List<BorrowRecord> allLoadedBorrows = new ArrayList<>();
+    private final List<BorrowRecord> filteredBorrows = new ArrayList<>();
+    private int openModalDialogs;
+
     public LibrarianDashboard(LibraryClient client, User currentUser) {
         super("Thư viện Trường học - Thủ thư: " + currentUser.getFullName() + " (" + currentUser.getUsername() + ")");
         this.client = client;
         this.currentUser = currentUser;
         this.tabbedPane = new JTabbedPane();
+        this.realtimeListener = this::onRealtimeEvent;
 
+        // Tab 1
         this.booksTableModel = createNonEditableModel("ID", "Tựa", "Tác giả", "Thể loại", "Năm", "Tổng", "Còn");
         this.booksTable = new JTable(booksTableModel);
 
@@ -59,8 +82,23 @@ public class LibrarianDashboard extends JFrame {
         this.viewQrButton = new JButton("Xem QR");
         this.refreshBooksButton = new JButton("Làm mới");
 
+        // Tab 2
+        this.studentFilterField = new JTextField(16);
+        this.onlyOverdueCheck = new JCheckBox("Chỉ quá hạn");
+        this.borrowStatsLabel = new JLabel("Đang mượn: 0 · Quá hạn: 0");
+        this.allBorrowsTableModel = createNonEditableModel("MSSV", "Tựa", "Mã bản sao", "Mượn", "Hạn", "Trả", "Trạng thái");
+        this.allBorrowsTable = new JTable(allBorrowsTableModel);
+        this.refreshAllBorrowsButton = new JButton("Làm mới");
+        this.recallBorrowButton = new JButton("Thu hồi (Trả)");
+
         initFrame();
+
+        if (this.client != null) {
+            this.client.addListener(this.realtimeListener);
+        }
+
         loadBooks();
+        loadAllBorrows();
     }
 
     private static DefaultTableModel createNonEditableModel(String... columns) {
@@ -79,9 +117,15 @@ public class LibrarianDashboard extends JFrame {
         setLayout(new BorderLayout());
 
         tabbedPane.addTab("Quản lý sách & Bản sao", buildBooksManagementTab());
-        tabbedPane.addTab("Quản lý mượn trả", new JPanel(new BorderLayout()));
+        tabbedPane.addTab("Quản lý mượn trả", buildBorrowsManagementTab());
         tabbedPane.addTab("Tài khoản, nhật ký & xử phạt", new JPanel(new BorderLayout()));
         tabbedPane.addTab("Giám sát & Loa thông báo", new JPanel(new BorderLayout()));
+
+        tabbedPane.addChangeListener(e -> {
+            if (!isAnyDialogOpen()) {
+                refreshActiveTab();
+            }
+        });
 
         add(tabbedPane, BorderLayout.CENTER);
 
@@ -89,10 +133,41 @@ public class LibrarianDashboard extends JFrame {
             @Override
             public void windowClosed(WindowEvent e) {
                 if (LibrarianDashboard.this.client != null) {
+                    LibrarianDashboard.this.client.removeListener(realtimeListener);
                     LibrarianDashboard.this.client.close();
                 }
             }
         });
+    }
+
+    private void onRealtimeEvent(RealtimeEvent event) {
+        if (event == null || event.getType() == null) return;
+        SwingUtilities.invokeLater(() -> {
+            if (isAnyDialogOpen()) return;
+            EventType type = event.getType();
+            if (type == EventType.BOOKS_CHANGED || type == EventType.BORROW_CHANGED) {
+                refreshActiveTab();
+            }
+        });
+    }
+
+    public void refreshActiveTab() {
+        int idx = tabbedPane.getSelectedIndex();
+        if (idx == 0) {
+            loadBooks();
+        } else if (idx == 1) {
+            loadAllBorrows();
+        }
+    }
+
+    private boolean isAnyDialogOpen() {
+        if (openModalDialogs > 0) return true;
+        for (Window w : Window.getWindows()) {
+            if (w instanceof Dialog d && d.isShowing()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // =========================================================================
@@ -103,7 +178,6 @@ public class LibrarianDashboard extends JFrame {
         JPanel panel = new JPanel(new BorderLayout(8, 8));
         panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
 
-        // Bảng sách chính
         booksTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         booksTable.setRowHeight(24);
         booksTable.getTableHeader().setReorderingAllowed(false);
@@ -127,7 +201,6 @@ public class LibrarianDashboard extends JFrame {
             }
         });
 
-        // Bảng phụ hiển thị các bản sao vật lý (copyId, barcode, status)
         copiesTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         copiesTable.setRowHeight(22);
         copiesTable.getTableHeader().setReorderingAllowed(false);
@@ -328,8 +401,14 @@ public class LibrarianDashboard extends JFrame {
     }
 
     private void onAddBook() {
-        BookDialog dialog = new BookDialog(this, null);
-        dialog.setVisible(true);
+        openModalDialogs++;
+        BookDialog dialog;
+        try {
+            dialog = new BookDialog(this, null);
+            dialog.setVisible(true);
+        } finally {
+            openModalDialogs = Math.max(0, openModalDialogs - 1);
+        }
         if (!dialog.isConfirmed()) return;
 
         final String title = dialog.getTitleInput();
@@ -362,19 +441,16 @@ public class LibrarianDashboard extends JFrame {
                 try {
                     Response resp = get();
                     if (error != null || resp == null) {
-                        JOptionPane.showMessageDialog(LibrarianDashboard.this,
-                                "Lỗi khi thêm sách: " + (error != null ? error.getMessage() : "Không có phản hồi"),
+                        showMessage("Lỗi khi thêm sách: " + (error != null ? error.getMessage() : "Không có phản hồi"),
                                 "Lỗi", JOptionPane.ERROR_MESSAGE);
                         return;
                     }
                     if (resp.isOk()) {
                         loadBooks();
-                        JOptionPane.showMessageDialog(LibrarianDashboard.this,
-                                resp.getMessage() != null ? resp.getMessage() : "Thêm sách thành công",
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : "Thêm sách thành công",
                                 "Thành công", JOptionPane.INFORMATION_MESSAGE);
                     } else {
-                        JOptionPane.showMessageDialog(LibrarianDashboard.this,
-                                resp.getMessage() != null ? resp.getMessage() : "Không thể thêm sách",
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : "Không thể thêm sách",
                                 "Lỗi thêm sách", JOptionPane.ERROR_MESSAGE);
                     }
                 } catch (Exception ignored) {
@@ -387,8 +463,14 @@ public class LibrarianDashboard extends JFrame {
         Book selected = getSelectedBook();
         if (selected == null) return;
 
-        BookDialog dialog = new BookDialog(this, selected);
-        dialog.setVisible(true);
+        openModalDialogs++;
+        BookDialog dialog;
+        try {
+            dialog = new BookDialog(this, selected);
+            dialog.setVisible(true);
+        } finally {
+            openModalDialogs = Math.max(0, openModalDialogs - 1);
+        }
         if (!dialog.isConfirmed()) return;
 
         final int bookId = selected.getId();
@@ -426,15 +508,13 @@ public class LibrarianDashboard extends JFrame {
                 try {
                     Response resp = get();
                     if (error != null || resp == null) {
-                        JOptionPane.showMessageDialog(LibrarianDashboard.this,
-                                "Lỗi khi cập nhật sách: " + (error != null ? error.getMessage() : "Không có phản hồi"),
+                        showMessage("Lỗi khi cập nhật sách: " + (error != null ? error.getMessage() : "Không có phản hồi"),
                                 "Lỗi", JOptionPane.ERROR_MESSAGE);
                         return;
                     }
                     loadBooks();
                     if (!resp.isOk()) {
-                        JOptionPane.showMessageDialog(LibrarianDashboard.this,
-                                resp.getMessage() != null ? resp.getMessage() : "Không thể sửa sách",
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : "Không thể sửa sách",
                                 "Lỗi sửa sách", JOptionPane.ERROR_MESSAGE);
                     }
                 } catch (Exception ignored) {
@@ -447,12 +527,10 @@ public class LibrarianDashboard extends JFrame {
         Book selected = getSelectedBook();
         if (selected == null) return;
 
-        int confirm = JOptionPane.showConfirmDialog(
-                this,
+        int confirm = showConfirmDialog(
                 "Bạn có chắc chắn muốn xóa sách \"" + selected.getTitle() + "\" (ID: " + selected.getId() + ")?",
                 "Xác nhận xóa sách",
-                JOptionPane.YES_NO_OPTION,
-                JOptionPane.QUESTION_MESSAGE
+                JOptionPane.YES_NO_OPTION
         );
         if (confirm != JOptionPane.YES_OPTION) return;
 
@@ -475,19 +553,16 @@ public class LibrarianDashboard extends JFrame {
                 try {
                     Response resp = get();
                     if (error != null || resp == null) {
-                        JOptionPane.showMessageDialog(LibrarianDashboard.this,
-                                "Lỗi khi xóa sách: " + (error != null ? error.getMessage() : "Không có phản hồi"),
+                        showMessage("Lỗi khi xóa sách: " + (error != null ? error.getMessage() : "Không có phản hồi"),
                                 "Lỗi", JOptionPane.ERROR_MESSAGE);
                         return;
                     }
                     if (resp.isOk()) {
                         loadBooks();
-                        JOptionPane.showMessageDialog(LibrarianDashboard.this,
-                                resp.getMessage() != null ? resp.getMessage() : "Đã xóa sách",
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : "Đã xóa sách",
                                 "Xóa thành công", JOptionPane.INFORMATION_MESSAGE);
                     } else {
-                        JOptionPane.showMessageDialog(LibrarianDashboard.this,
-                                resp.getMessage() != null ? resp.getMessage() : "Không thể xóa sách",
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : "Không thể xóa sách",
                                 "Không thể xóa sách", JOptionPane.ERROR_MESSAGE);
                     }
                 } catch (Exception ignored) {
@@ -505,13 +580,7 @@ public class LibrarianDashboard extends JFrame {
         prompt.add(new JLabel("Tổng số bản sao mong muốn cho \"" + selected.getTitle() + "\":"));
         prompt.add(spinner);
 
-        int choice = JOptionPane.showConfirmDialog(
-                this,
-                prompt,
-                "Sửa số bản sao",
-                JOptionPane.OK_CANCEL_OPTION,
-                JOptionPane.QUESTION_MESSAGE
-        );
+        int choice = showConfirmDialog(prompt, "Sửa số bản sao", JOptionPane.OK_CANCEL_OPTION);
         if (choice != JOptionPane.OK_OPTION) return;
 
         final int bookId = selected.getId();
@@ -529,8 +598,7 @@ public class LibrarianDashboard extends JFrame {
                     String err = get();
                     loadBooks();
                     if (err != null) {
-                        JOptionPane.showMessageDialog(LibrarianDashboard.this, err,
-                                "Thông báo điều chỉnh bản sao", JOptionPane.WARNING_MESSAGE);
+                        showMessage(err, "Thông báo điều chỉnh bản sao", JOptionPane.WARNING_MESSAGE);
                     }
                 } catch (Exception ignored) {
                 }
@@ -558,7 +626,6 @@ public class LibrarianDashboard extends JFrame {
                 }
             } else if (targetCount < currentCount) {
                 int toRemove = currentCount - targetCount;
-                // Ưu tiên xóa các bản sao AVAILABLE từ cuối lên
                 List<BookCopy> available = new ArrayList<>();
                 for (int i = copies.size() - 1; i >= 0; i--) {
                     if (copies.get(i).getStatus() == CopyStatus.AVAILABLE) {
@@ -584,11 +651,288 @@ public class LibrarianDashboard extends JFrame {
     private void onViewQr() {
         BookCopy copy = getSelectedCopy();
         if (copy == null) {
-            JOptionPane.showMessageDialog(this, "Vui lòng chọn một bản sao để xem mã QR",
-                    "Chưa chọn bản sao", JOptionPane.INFORMATION_MESSAGE);
+            showMessage("Vui lòng chọn một bản sao để xem mã QR", "Chưa chọn bản sao", JOptionPane.INFORMATION_MESSAGE);
             return;
         }
-        new QRCodeDialog(this, copy).setVisible(true);
+        openModalDialogs++;
+        try {
+            new QRCodeDialog(this, copy).setVisible(true);
+        } finally {
+            openModalDialogs = Math.max(0, openModalDialogs - 1);
+        }
+    }
+
+    // =========================================================================
+    // TAB 2: QUẢN LÝ MƯỢN TRẢ TOÀN TRƯỜNG (Task B7)
+    // =========================================================================
+
+    private JPanel buildBorrowsManagementTab() {
+        JPanel panel = new JPanel(new BorderLayout(8, 8));
+        panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+
+        JPanel topPanel = new JPanel(new BorderLayout(8, 4));
+        JPanel filterBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
+        studentFilterField.setToolTipText("Nhập MSSV để lọc nhanh danh sách phiếu mượn trên bảng");
+        onlyOverdueCheck.setToolTipText("Chỉ hiển thị các phiếu mượn đã quá hạn trả");
+        refreshAllBorrowsButton.setToolTipText("Tải lại toàn bộ danh sách mượn trả từ Server");
+
+        filterBar.add(new JLabel("Tìm MSSV:"));
+        filterBar.add(studentFilterField);
+        filterBar.add(onlyOverdueCheck);
+        filterBar.add(refreshAllBorrowsButton);
+
+        topPanel.add(filterBar, BorderLayout.WEST);
+        topPanel.add(borrowStatsLabel, BorderLayout.EAST);
+
+        allBorrowsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        allBorrowsTable.setRowHeight(24);
+        allBorrowsTable.getTableHeader().setReorderingAllowed(false);
+
+        DefaultTableCellRenderer overdueRenderer = new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected,
+                                                           boolean hasFocus, int row, int column) {
+                Component c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+                int modelRow = table.convertRowIndexToModel(row);
+                boolean overdue = false;
+                if (modelRow >= 0 && modelRow < filteredBorrows.size()) {
+                    overdue = isBorrowOverdue(filteredBorrows.get(modelRow));
+                }
+                if (overdue) {
+                    c.setBackground(COLOR_OVERDUE_BG);
+                    c.setForeground(Color.WHITE);
+                } else if (isSelected) {
+                    c.setBackground(table.getSelectionBackground());
+                    c.setForeground(table.getSelectionForeground());
+                } else {
+                    c.setBackground(table.getBackground());
+                    c.setForeground(table.getForeground());
+                }
+                return c;
+            }
+        };
+
+        for (int i = 0; i < allBorrowsTable.getColumnCount(); i++) {
+            allBorrowsTable.getColumnModel().getColumn(i).setCellRenderer(overdueRenderer);
+        }
+
+        allBorrowsTable.getSelectionModel().addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting()) {
+                updateRecallButtonState();
+            }
+        });
+
+        JPanel bottomPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
+        recallBorrowButton.setToolTipText("Thu hồi (đánh dấu đã trả) đối với bản sao của phiếu mượn đang chọn");
+        recallBorrowButton.setEnabled(false);
+        bottomPanel.add(recallBorrowButton);
+
+        studentFilterField.getDocument().addDocumentListener(new DocumentListener() {
+            @Override
+            public void insertUpdate(DocumentEvent e) {
+                applyBorrowsFilter();
+            }
+
+            @Override
+            public void removeUpdate(DocumentEvent e) {
+                applyBorrowsFilter();
+            }
+
+            @Override
+            public void changedUpdate(DocumentEvent e) {
+                applyBorrowsFilter();
+            }
+        });
+        studentFilterField.addActionListener(e -> applyBorrowsFilter());
+        onlyOverdueCheck.addActionListener(e -> applyBorrowsFilter());
+        refreshAllBorrowsButton.addActionListener(e -> loadAllBorrows());
+        recallBorrowButton.addActionListener(e -> onRecallSelectedBorrow());
+
+        panel.add(topPanel, BorderLayout.NORTH);
+        panel.add(new JScrollPane(allBorrowsTable), BorderLayout.CENTER);
+        panel.add(bottomPanel, BorderLayout.SOUTH);
+        return panel;
+    }
+
+    private static boolean isBorrowOverdue(BorrowRecord r) {
+        if (r == null) return false;
+        if (r.getStatus() == BorrowStatus.OVERDUE) return true;
+        return r.getStatus() == BorrowStatus.BORROWING
+                && r.getDueDate() != null
+                && r.getDueDate().isBefore(LocalDate.now());
+    }
+
+    public BorrowRecord getSelectedBorrowInAll() {
+        int viewRow = allBorrowsTable.getSelectedRow();
+        if (viewRow < 0) return null;
+        int modelRow = allBorrowsTable.convertRowIndexToModel(viewRow);
+        if (modelRow < 0 || modelRow >= filteredBorrows.size()) return null;
+        return filteredBorrows.get(modelRow);
+    }
+
+    private void updateRecallButtonState() {
+        BorrowRecord selected = getSelectedBorrowInAll();
+        recallBorrowButton.setEnabled(selected != null && selected.getStatus() != BorrowStatus.RETURNED);
+    }
+
+    public void loadAllBorrows() {
+        if (client == null || !client.isConnected()) return;
+
+        new SwingWorker<List<BorrowRecord>, Void>() {
+            @Override
+            @SuppressWarnings("unchecked")
+            protected List<BorrowRecord> doInBackground() {
+                try {
+                    Response resp = client.send(CommandType.GET_ALL_BORROWS);
+                    if (resp != null && resp.isOk() && resp.getData() instanceof List<?> rawList) {
+                        return (List<BorrowRecord>) rawList;
+                    }
+                } catch (Exception ignored) {
+                }
+                return Collections.emptyList();
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    List<BorrowRecord> list = get();
+                    allLoadedBorrows.clear();
+                    allLoadedBorrows.addAll(list);
+                    updateBorrowStatsLabel();
+                    applyBorrowsFilter();
+                } catch (Exception ignored) {
+                }
+            }
+        }.execute();
+    }
+
+    private void updateBorrowStatsLabel() {
+        int activeCount = 0;
+        int overdueCount = 0;
+        for (BorrowRecord r : allLoadedBorrows) {
+            if (r.getStatus() != BorrowStatus.RETURNED) {
+                activeCount++;
+                if (isBorrowOverdue(r)) {
+                    overdueCount++;
+                }
+            }
+        }
+        borrowStatsLabel.setText("Đang mượn: " + activeCount + " · Quá hạn: " + overdueCount);
+    }
+
+    private void applyBorrowsFilter() {
+        final Long prevBorrowId = getSelectedBorrowInAll() != null ? getSelectedBorrowInAll().getId() : null;
+        String mssvKeyword = studentFilterField.getText() == null ? "" : studentFilterField.getText().trim().toLowerCase(Locale.ROOT);
+        boolean onlyOverdue = onlyOverdueCheck.isSelected();
+
+        filteredBorrows.clear();
+        allBorrowsTableModel.setRowCount(0);
+
+        int rowToSelect = -1;
+        for (BorrowRecord r : allLoadedBorrows) {
+            if (!mssvKeyword.isEmpty()) {
+                String sid = r.getStudentId() == null ? "" : r.getStudentId().toLowerCase(Locale.ROOT);
+                if (!sid.contains(mssvKeyword)) {
+                    continue;
+                }
+            }
+            boolean overdue = isBorrowOverdue(r);
+            if (onlyOverdue && !overdue) {
+                continue;
+            }
+
+            int idx = filteredBorrows.size();
+            filteredBorrows.add(r);
+            BorrowStatus effectiveStatus = overdue ? BorrowStatus.OVERDUE : r.getStatus();
+            allBorrowsTableModel.addRow(new Object[]{
+                    r.getStudentId(),
+                    r.getBookTitle(),
+                    r.getCopyId(),
+                    r.getBorrowDate(),
+                    r.getDueDate(),
+                    r.getReturnDate() != null ? r.getReturnDate() : "—",
+                    effectiveStatus
+            });
+            if (prevBorrowId != null && r.getId() == prevBorrowId) {
+                rowToSelect = idx;
+            }
+        }
+
+        if (rowToSelect >= 0 && rowToSelect < allBorrowsTable.getRowCount()) {
+            allBorrowsTable.setRowSelectionInterval(rowToSelect, rowToSelect);
+        }
+        updateRecallButtonState();
+    }
+
+    private void onRecallSelectedBorrow() {
+        BorrowRecord selected = getSelectedBorrowInAll();
+        if (selected == null || selected.getStatus() == BorrowStatus.RETURNED) return;
+
+        int confirm = showConfirmDialog(
+                "Thu hồi (xác nhận trả) sách \"" + selected.getBookTitle() + "\" (" + selected.getCopyId()
+                        + ") của sinh viên " + selected.getStudentId() + "?",
+                "Xác nhận thu hồi sách",
+                JOptionPane.YES_NO_OPTION
+        );
+        if (confirm != JOptionPane.YES_OPTION) return;
+
+        final String copyId = selected.getCopyId();
+        recallBorrowButton.setEnabled(false);
+
+        new SwingWorker<Response, Void>() {
+            private Exception error;
+
+            @Override
+            protected Response doInBackground() {
+                try {
+                    return client.send(CommandType.RETURN, Map.of("copyId", copyId));
+                } catch (Exception ex) {
+                    error = ex;
+                    return null;
+                }
+            }
+
+            @Override
+            protected void done() {
+                updateRecallButtonState();
+                try {
+                    Response resp = get();
+                    if (error != null || resp == null) {
+                        showMessage("Lỗi khi thu hồi sách: " + (error != null ? error.getMessage() : "Không có phản hồi"),
+                                "Lỗi kết nối", JOptionPane.ERROR_MESSAGE);
+                        return;
+                    }
+                    if (resp.isOk()) {
+                        loadAllBorrows();
+                        loadBooks();
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : "Thu hồi sách thành công",
+                                "Thành công", JOptionPane.INFORMATION_MESSAGE);
+                    } else {
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : "Không thể thu hồi sách",
+                                "Lỗi", JOptionPane.ERROR_MESSAGE);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }.execute();
+    }
+
+    private void showMessage(Object message, String title, int messageType) {
+        openModalDialogs++;
+        try {
+            JOptionPane.showMessageDialog(this, message, title, messageType);
+        } finally {
+            openModalDialogs = Math.max(0, openModalDialogs - 1);
+        }
+    }
+
+    private int showConfirmDialog(Object message, String title, int optionType) {
+        openModalDialogs++;
+        try {
+            return JOptionPane.showConfirmDialog(this, message, title, optionType, JOptionPane.QUESTION_MESSAGE);
+        } finally {
+            openModalDialogs = Math.max(0, openModalDialogs - 1);
+        }
     }
 
     public LibraryClient getClient() {
