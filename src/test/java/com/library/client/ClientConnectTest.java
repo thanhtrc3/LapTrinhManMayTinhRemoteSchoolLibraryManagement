@@ -2,11 +2,13 @@ package com.library.client;
 
 import com.library.client.config.ClientConfig;
 import com.library.client.net.LibraryClient;
+import com.library.client.net.MulticastClientListener;
 import com.library.client.net.UdpDiscoveryClient;
 import com.library.client.ui.QRCodeDialog;
 import com.library.common.model.*;
 import com.library.common.net.CommandType;
 import com.library.common.net.EventType;
+import com.library.common.net.MulticastMessage;
 import com.library.common.net.RealtimeEvent;
 import com.library.common.net.Request;
 import com.library.common.net.Response;
@@ -20,11 +22,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.MulticastSocket;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -481,6 +486,71 @@ public class ClientConnectTest {
         }
     }
 
+    @Test
+    void testMulticastClientListenerAndQuickScanBarcodeFlow() throws Exception {
+        // 1. B10: Kiểm tra MulticastClientListener nhận gói MulticastMessage trên 224.0.0.100 trong < 1s
+        int testMulticastPort = 19999;
+        CountDownLatch multicastLatch = new CountDownLatch(1);
+        AtomicReference<MulticastMessage> receivedMsg = new AtomicReference<>();
+
+        try (MulticastClientListener listener = new MulticastClientListener(
+                MulticastClientListener.DEFAULT_GROUP, testMulticastPort, msg -> {
+            receivedMsg.set(msg);
+            multicastLatch.countDown();
+        })) {
+            listener.start();
+            Thread.sleep(100);
+
+            MulticastMessage outbound = new MulticastMessage(
+                    "Thông báo khẩn",
+                    "Thư viện đóng cửa sau 15 phút",
+                    System.currentTimeMillis(),
+                    "admin"
+            );
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            try (ObjectOutputStream oos = new ObjectOutputStream(baos)) {
+                oos.writeObject(outbound);
+                oos.flush();
+            }
+            byte[] payload = baos.toByteArray();
+            try (MulticastSocket sender = new MulticastSocket()) {
+                sender.setTimeToLive(1);
+                DatagramPacket packet = new DatagramPacket(
+                        payload, payload.length,
+                        InetAddress.getByName(MulticastClientListener.DEFAULT_GROUP),
+                        testMulticastPort
+                );
+                sender.send(packet);
+            }
+
+            assertTrue(multicastLatch.await(1, TimeUnit.SECONDS), "Client sinh viên phải nhận được UDP Multicast < 1s");
+            assertNotNull(receivedMsg.get());
+            assertEquals("Thông báo khẩn", receivedMsg.get().getTitle());
+            assertEquals("Thư viện đóng cửa sau 15 phút", receivedMsg.get().getContent());
+        }
+
+        // 2. B10: Quét barcode (BK01-C02 hoặc BC-BK01-C02) -> QUICK_SCAN trả đúng BookCopy của sách ID = 1
+        try (LibraryClient studentClient = new LibraryClient()) {
+            studentClient.connect("127.0.0.1", mockServer.getPort());
+            assertTrue(studentClient.login("sv001", "123").isOk());
+
+            Response scanByCopyId = studentClient.send(CommandType.QUICK_SCAN, Map.of("barcode", "BK01-C02"));
+            assertTrue(scanByCopyId.isOk());
+            BookCopy copy1 = (BookCopy) scanByCopyId.getData();
+            assertEquals("BK01-C02", copy1.getCopyId());
+            assertEquals(1, copy1.getBookId());
+
+            Response scanByBarcode = studentClient.send(CommandType.QUICK_SCAN, Map.of("barcode", "BC-BK03-C01"));
+            assertTrue(scanByBarcode.isOk());
+            BookCopy copy3 = (BookCopy) scanByBarcode.getData();
+            assertEquals("BK03-C01", copy3.getCopyId());
+            assertEquals(3, copy3.getBookId());
+
+            Response scanNotFound = studentClient.send(CommandType.QUICK_SCAN, Map.of("barcode", "INVALID-999"));
+            assertEquals(ResponseStatus.NOT_FOUND, scanNotFound.getStatus());
+        }
+    }
+
     /**
      * Server TCP giả lập nối với LibraryService thật và hỗ trợ Realtime Broadcast cho nhiều Client.
      */
@@ -677,6 +747,16 @@ public class ClientConnectTest {
                                 List<String> addrs = sessions.stream().map(cs -> cs.remoteAddress).toList();
                                 ServerStats stats = new ServerStats(addrs.size(), addrs, 4L, 4096L);
                                 resp = new Response(req.getRequestId(), ResponseStatus.OK, "OK", stats);
+                            }
+                            case QUICK_SCAN -> {
+                                String barcode = (String) p.get("barcode");
+                                BookCopy copy = service.getCopyByBarcode(barcode);
+                                if (copy == null) {
+                                    resp = new Response(req.getRequestId(), ResponseStatus.NOT_FOUND,
+                                            "Không tìm thấy bản sao với mã: " + barcode, null);
+                                } else {
+                                    resp = new Response(req.getRequestId(), ResponseStatus.OK, "OK", copy);
+                                }
                             }
                             default -> resp = new Response(req.getRequestId(), ResponseStatus.ERROR, "Chưa hỗ trợ", null);
                         }

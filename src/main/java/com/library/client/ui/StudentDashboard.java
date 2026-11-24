@@ -1,10 +1,12 @@
 package com.library.client.ui;
 
 import com.library.client.net.LibraryClient;
+import com.library.client.net.MulticastClientListener;
 import com.library.client.net.RealtimeListener;
 import com.library.common.model.*;
 import com.library.common.net.CommandType;
 import com.library.common.net.EventType;
+import com.library.common.net.MulticastMessage;
 import com.library.common.net.RealtimeEvent;
 import com.library.common.net.Response;
 import com.library.common.net.ResponseStatus;
@@ -41,12 +43,17 @@ public class StudentDashboard extends JFrame {
     private final User currentUser;
     private final JTabbedPane tabbedPane;
     private final RealtimeListener realtimeListener;
+    private final MulticastClientListener multicastListener;
+    private volatile String lastAnnouncementText = "";
+    private volatile long lastAnnouncementAtMs;
 
     // Tab 1: Tra cứu & Mượn sách
     private final JTextField searchField;
     private final JComboBox<String> categoryCombo;
     private final JCheckBox onlyAvailableCheck;
     private final JButton searchButton;
+    private final JTextField quickScanField;
+    private final JButton quickScanButton;
     private final DefaultTableModel booksTableModel;
     private final JTable booksTable;
     private final JButton borrowButton;
@@ -86,12 +93,15 @@ public class StudentDashboard extends JFrame {
         this.currentUser = currentUser;
         this.tabbedPane = new JTabbedPane();
         this.realtimeListener = this::onRealtimeEvent;
+        this.multicastListener = new MulticastClientListener(this::onMulticastAnnouncement);
 
         // Khởi tạo thành phần Tab 1
-        this.searchField = new JTextField(20);
+        this.searchField = new JTextField(18);
         this.categoryCombo = new JComboBox<>(new String[]{ALL_CATEGORIES});
         this.onlyAvailableCheck = new JCheckBox("Chỉ sách còn");
         this.searchButton = new JButton("Tìm");
+        this.quickScanField = new JTextField(14);
+        this.quickScanButton = new JButton("Quét mã");
 
         this.booksTableModel = createNonEditableModel("ID", "Tựa", "Tác giả", "Thể loại", "Năm", "Còn/Tổng");
         this.booksTable = new JTable(booksTableModel);
@@ -123,6 +133,7 @@ public class StudentDashboard extends JFrame {
         if (this.client != null) {
             this.client.addListener(this.realtimeListener);
         }
+        this.multicastListener.start();
 
         loadBooks(false);
         loadMyBorrows();
@@ -161,6 +172,7 @@ public class StudentDashboard extends JFrame {
         addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosed(WindowEvent e) {
+                multicastListener.stop();
                 if (StudentDashboard.this.client != null) {
                     StudentDashboard.this.client.removeListener(realtimeListener);
                     StudentDashboard.this.client.close();
@@ -209,6 +221,24 @@ public class StudentDashboard extends JFrame {
         searchButton.setToolTipText("Tìm kiếm sách theo bộ lọc hiện tại");
         filterPanel.add(searchButton, gbc);
 
+        gbc.gridx = 0;
+        gbc.gridy = 1;
+        gbc.fill = GridBagConstraints.NONE;
+        gbc.weightx = 0;
+        filterPanel.add(new JLabel("Quét mã:"), gbc);
+
+        gbc.gridx = 1;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        gbc.weightx = 1.0;
+        quickScanField.setToolTipText("Quét barcode từ máy quét USB hoặc nhập mã bản sao (VD: BK01-C02, BC-BK01-C02) rồi nhấn Enter");
+        filterPanel.add(quickScanField, gbc);
+
+        gbc.gridx = 2;
+        gbc.fill = GridBagConstraints.NONE;
+        gbc.weightx = 0;
+        quickScanButton.setToolTipText("Tra cứu nhanh bản sao theo mã barcode/QR và chọn dòng sách tương ứng");
+        filterPanel.add(quickScanButton, gbc);
+
         configureCatalogTable(booksTable);
 
         booksTable.getSelectionModel().addListSelectionListener(e -> {
@@ -232,6 +262,8 @@ public class StudentDashboard extends JFrame {
 
         searchButton.addActionListener(e -> loadBooks(true));
         searchField.addActionListener(e -> loadBooks(true));
+        quickScanField.addActionListener(e -> onQuickScan());
+        quickScanButton.addActionListener(e -> onQuickScan());
         onlyAvailableCheck.addActionListener(e -> loadBooks(true));
         categoryCombo.addActionListener(e -> {
             if (!updatingCategoryCombo) {
@@ -409,8 +441,109 @@ public class StudentDashboard extends JFrame {
 
         if (rowToSelect >= 0 && rowToSelect < booksTable.getRowCount()) {
             booksTable.setRowSelectionInterval(rowToSelect, rowToSelect);
+            booksTable.scrollRectToVisible(booksTable.getCellRect(rowToSelect, 0, true));
         }
         updateCatalogActionButtons();
+    }
+
+    public boolean selectBookById(int bookId) {
+        for (int i = 0; i < currentBooks.size(); i++) {
+            if (currentBooks.get(i).getId() == bookId) {
+                booksTable.setRowSelectionInterval(i, i);
+                booksTable.scrollRectToVisible(booksTable.getCellRect(i, 0, true));
+                updateCatalogActionButtons();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void onQuickScan() {
+        if (client == null || !client.isConnected()) return;
+        String barcode = quickScanField.getText() == null ? "" : quickScanField.getText().trim();
+        if (barcode.isEmpty()) {
+            showMessage("Vui lòng quét hoặc nhập mã barcode / copyId (ví dụ: BK01-C02)",
+                    "Chưa nhập mã", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        quickScanButton.setEnabled(false);
+
+        new SwingWorker<Response, Void>() {
+            private Exception error;
+
+            @Override
+            protected Response doInBackground() {
+                try {
+                    return client.send(CommandType.QUICK_SCAN, Map.of("barcode", barcode));
+                } catch (Exception ex) {
+                    error = ex;
+                    return null;
+                }
+            }
+
+            @Override
+            protected void done() {
+                quickScanButton.setEnabled(true);
+                try {
+                    Response resp = get();
+                    if (error != null || resp == null) {
+                        showMessage("Lỗi khi quét mã: " + (error != null ? error.getMessage() : "Không có phản hồi"),
+                                "Lỗi kết nối", JOptionPane.ERROR_MESSAGE);
+                        return;
+                    }
+                    if (resp.isOk() && resp.getData() instanceof BookCopy copy) {
+                        quickScanField.setText("");
+                        if (!selectBookById(copy.getBookId())) {
+                            // Nếu bộ lọc hiện tại đang ẩn sách này thì xóa bộ lọc và tải lại rồi chọn dòng
+                            searchField.setText("");
+                            updatingCategoryCombo = true;
+                            try {
+                                categoryCombo.setSelectedIndex(0);
+                            } finally {
+                                updatingCategoryCombo = false;
+                            }
+                            onlyAvailableCheck.setSelected(false);
+                            loadBooksAndSelect(copy.getBookId());
+                        }
+                    } else {
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : ("Không tìm thấy sách với mã: " + barcode),
+                                "Không tìm thấy mã", JOptionPane.WARNING_MESSAGE);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }.execute();
+    }
+
+    private void loadBooksAndSelect(int targetBookId) {
+        new SwingWorker<List<Book>, Void>() {
+            @Override
+            @SuppressWarnings("unchecked")
+            protected List<Book> doInBackground() {
+                try {
+                    Map<String, Object> payload = new HashMap<>();
+                    payload.put("keyword", null);
+                    payload.put("category", null);
+                    payload.put("onlyAvailable", false);
+                    Response response = client.send(CommandType.GET_BOOKS, payload);
+                    if (response != null && response.isOk() && response.getData() instanceof List<?> rawList) {
+                        return (List<Book>) rawList;
+                    }
+                } catch (Exception ignored) {
+                }
+                return Collections.emptyList();
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    List<Book> books = get();
+                    refreshCategories(books, ALL_CATEGORIES);
+                    populateBooksTable(books, targetBookId);
+                } catch (Exception ignored) {
+                }
+            }
+        }.execute();
     }
 
     private void onBorrowSelectedBook() {
@@ -1179,15 +1312,37 @@ public class StudentDashboard extends JFrame {
                     showMessage(detail, "Tài khoản bị khóa mượn", JOptionPane.WARNING_MESSAGE);
                 }
                 case ANNOUNCEMENT -> {
-                    String msg = (event.getMessage() != null && !event.getMessage().isBlank())
-                            ? ("THÔNG BÁO THƯ VIỆN: " + event.getMessage())
-                            : "THÔNG BÁO THƯ VIỆN";
-                    showMessage(msg, "Thông báo toàn trường", JOptionPane.INFORMATION_MESSAGE);
+                    String raw = (event.getMessage() != null && !event.getMessage().isBlank())
+                            ? event.getMessage().trim()
+                            : "";
+                    showAnnouncementPopup(raw);
                 }
                 default -> {
                 }
             }
         });
+    }
+
+    private void onMulticastAnnouncement(MulticastMessage msg) {
+        if (msg == null) return;
+        String title = msg.getTitle() != null ? msg.getTitle().trim() : "";
+        String content = msg.getContent() != null ? msg.getContent().trim() : "";
+        String combined = title.isEmpty() ? content : (content.isEmpty() ? title : (title + " — " + content));
+        SwingUtilities.invokeLater(() -> showAnnouncementPopup(combined));
+    }
+
+    private void showAnnouncementPopup(String body) {
+        String normalized = body == null ? "" : body.trim();
+        long now = System.currentTimeMillis();
+        if (!normalized.isEmpty() && normalized.equals(lastAnnouncementText) && (now - lastAnnouncementAtMs) < 2000) {
+            return;
+        }
+        lastAnnouncementText = normalized;
+        lastAnnouncementAtMs = now;
+        String display = normalized.isEmpty()
+                ? "THÔNG BÁO THƯ VIỆN"
+                : ("THÔNG BÁO THƯ VIỆN: " + normalized);
+        showMessage(display, "Thông báo toàn trường", JOptionPane.INFORMATION_MESSAGE);
     }
 
     public void refreshActiveTab() {
