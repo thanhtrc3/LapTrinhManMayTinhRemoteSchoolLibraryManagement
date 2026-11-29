@@ -12,11 +12,13 @@ import com.library.common.net.ServerStats;
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
+import javax.swing.filechooser.FileNameExtensionFilter;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.io.File;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -79,6 +81,9 @@ public class LibrarianDashboard extends JFrame {
     // Tab 2: Quản lý mượn trả & Đặt trước toàn trường
     private final JTextField studentFilterField;
     private final JCheckBox onlyOverdueCheck;
+    private final JTextField returnScanField;
+    private final JButton returnScanButton;
+    private final JButton returnScanImageButton;
     private final JLabel borrowStatsLabel;
     private final DefaultTableModel allBorrowsTableModel;
     private final JTable allBorrowsTable;
@@ -153,14 +158,17 @@ public class LibrarianDashboard extends JFrame {
         this.addOneCopyButton = new JButton("+1 Bản sao");
         this.removeOneCopyButton = new JButton("-1 Bản sao");
         this.viewQrButton = new JButton("Xem QR");
-        this.saveInlineQrButton = new JButton("Lưu .txt");
+        this.saveInlineQrButton = new JButton("Xuất QR (.png/.txt)");
         this.refreshBooksButton = new JButton("Làm mới");
         this.inlineQrMatrixHolder = new JPanel(new BorderLayout());
         this.inlineQrTextArea = new JTextArea(3, 18);
 
         // Tab 2
-        this.studentFilterField = new JTextField(14);
+        this.studentFilterField = new JTextField(10);
         this.onlyOverdueCheck = new JCheckBox("Chỉ quá hạn");
+        this.returnScanField = new JTextField(10);
+        this.returnScanButton = new JButton("Quét trả");
+        this.returnScanImageButton = new JButton("Ảnh QR trả");
         this.borrowStatsLabel = new JLabel("Đang mượn: 0 · Quá hạn: 0");
         this.allBorrowsTableModel = createNonEditableModel("MSSV", "Tựa", "Mã bản sao", "Mượn", "Hạn", "Trả", "Trạng thái");
         this.allBorrowsTable = new JTable(allBorrowsTableModel);
@@ -464,7 +472,7 @@ public class LibrarianDashboard extends JFrame {
         JPanel qrRightBox = new JPanel(new BorderLayout(4, 4));
         qrRightBox.add(new JScrollPane(inlineQrTextArea), BorderLayout.CENTER);
         JPanel qrSaveBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
-        saveInlineQrButton.setToolTipText("Lưu ngay dữ liệu mã QR của bản sao đang chọn ra tệp qr/<copyId>.txt");
+        saveInlineQrButton.setToolTipText("Xuất ngay ảnh Mã QR 2D (qr/<copyId>.png) và tệp định danh (.txt) của bản sao đang chọn");
         qrSaveBar.add(saveInlineQrButton);
         qrRightBox.add(qrSaveBar, BorderLayout.SOUTH);
 
@@ -745,9 +753,11 @@ public class LibrarianDashboard extends JFrame {
             String qrData = copy.getQrData() != null
                     ? copy.getQrData()
                     : ("LIB|" + copy.getCopyId() + "|BC-" + copy.getCopyId());
-            Path saved = QRCodeDialog.saveQrToFile(Path.of("qr"), copy.getCopyId(), qrData);
-            showMessage("Đã lưu mã QR vào tệp:\n" + saved.toAbsolutePath(),
-                    "Lưu thành công", JOptionPane.INFORMATION_MESSAGE);
+            Path savedPng = QRCodeDialog.saveQrToPng(Path.of("qr"), copy.getCopyId(), qrData);
+            Path savedTxt = QRCodeDialog.saveQrToFile(Path.of("qr"), copy.getCopyId(), qrData);
+            showMessage("Đã xuất thẻ ảnh Mã QR (.png) và tệp định danh (.txt) tại:\n- "
+                            + savedPng.toAbsolutePath() + "\n- " + savedTxt.toAbsolutePath(),
+                    "Xuất Mã QR thành công", JOptionPane.INFORMATION_MESSAGE);
         } catch (Exception ex) {
             showMessage("Không thể lưu tệp QR: " + ex.getMessage(), "Lỗi ghi tệp", JOptionPane.ERROR_MESSAGE);
         }
@@ -1028,15 +1038,22 @@ public class LibrarianDashboard extends JFrame {
 
         // Nửa trên: Quản lý phiếu mượn toàn trường
         JPanel topPanel = new JPanel(new BorderLayout(8, 4));
-        JPanel filterBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
+        JPanel filterBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
         studentFilterField.setToolTipText("Nhập MSSV để lọc nhanh danh sách phiếu mượn và đặt trước trên bảng");
         onlyOverdueCheck.setToolTipText("Chỉ hiển thị các phiếu mượn đã quá hạn trả");
         refreshAllBorrowsButton.setToolTipText("Tải lại toàn bộ danh sách mượn trả và đặt trước từ Server");
+        returnScanField.setToolTipText("Quét hoặc nhập mã bản sao (VD: BK01-C01) rồi nhấn Enter để thu hồi/trả sách ngay");
+        returnScanButton.setToolTipText("Thu hồi (nhận trả) ngay bản sao theo mã Barcode/QR vừa nhập");
+        returnScanImageButton.setToolTipText("Chọn tệp ảnh QR (.png) hoặc (.txt) của bản sao sách để thu hồi/nhận trả tự động");
 
         filterBar.add(new JLabel("Tìm MSSV:"));
         filterBar.add(studentFilterField);
         filterBar.add(onlyOverdueCheck);
         filterBar.add(refreshAllBorrowsButton);
+        filterBar.add(new JLabel(" | Quét trả:"));
+        filterBar.add(returnScanField);
+        filterBar.add(returnScanButton);
+        filterBar.add(returnScanImageButton);
 
         JPanel rightTopBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 2));
         recallBorrowButton.setToolTipText("Thu hồi (đánh dấu đã trả) đối với bản sao của phiếu mượn đang chọn");
@@ -1124,9 +1141,98 @@ public class LibrarianDashboard extends JFrame {
         onlyOverdueCheck.addActionListener(e -> applyBorrowsFilter());
         refreshAllBorrowsButton.addActionListener(e -> loadAllBorrows());
         recallBorrowButton.addActionListener(e -> onRecallSelectedBorrow());
+        returnScanField.addActionListener(e -> onQuickScanReturn());
+        returnScanButton.addActionListener(e -> onQuickScanReturn());
+        returnScanImageButton.addActionListener(e -> onQuickScanReturnFromImage());
 
         panel.add(splitPane, BorderLayout.CENTER);
         return panel;
+    }
+
+    private void onQuickScanReturnFromImage() {
+        Path qrDir = Path.of("qr");
+        QRCodeDialog.ensureSampleQrImages(qrDir);
+        JFileChooser chooser = new JFileChooser(qrDir.toFile().exists() ? qrDir.toFile() : new File("."));
+        chooser.setDialogTitle("Chọn ảnh Mã QR (.png) hoặc tệp (.txt) của bản sao cần thu hồi/trả");
+        chooser.setFileFilter(new FileNameExtensionFilter("Ảnh Mã QR & Tệp định danh (*.png, *.txt)", "png", "txt"));
+        openModalDialogs++;
+        int res;
+        try {
+            res = chooser.showOpenDialog(this);
+        } finally {
+            openModalDialogs = Math.max(0, openModalDialogs - 1);
+            flushPendingRealtimeRefresh();
+        }
+        if (res != JFileChooser.APPROVE_OPTION || chooser.getSelectedFile() == null) {
+            return;
+        }
+        try {
+            String decoded = QRCodeDialog.decodeQrFile(chooser.getSelectedFile().toPath());
+            if (decoded != null && !decoded.isBlank()) {
+                returnScanField.setText(decoded.trim());
+                onQuickScanReturn();
+            }
+        } catch (Exception ex) {
+            showMessage("Không đọc được tệp QR: " + ex.getMessage(), "Lỗi đọc tệp", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void onQuickScanReturn() {
+        if (client == null || !client.isConnected()) return;
+        String raw = returnScanField.getText() == null ? "" : returnScanField.getText().trim();
+        if (raw.isEmpty()) {
+            showMessage("Vui lòng nhập hoặc quét mã bản sao cần trả (ví dụ: BK01-C01)",
+                    "Chưa nhập mã", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        String copyId = raw;
+        if (raw.startsWith("LIB|")) {
+            String[] parts = raw.split("\\|");
+            if (parts.length >= 2 && !parts[1].isBlank()) {
+                copyId = parts[1].trim();
+            }
+        } else if (raw.toUpperCase(Locale.ROOT).startsWith("BC-")) {
+            copyId = raw.substring(3).trim();
+        }
+        final String targetCopyId = copyId;
+        returnScanButton.setEnabled(false);
+
+        new SwingWorker<Response, Void>() {
+            private Exception error;
+
+            @Override
+            protected Response doInBackground() {
+                try {
+                    return client.send(CommandType.RETURN, Map.of("copyId", targetCopyId));
+                } catch (Exception ex) {
+                    error = ex;
+                    return null;
+                }
+            }
+
+            @Override
+            protected void done() {
+                returnScanButton.setEnabled(true);
+                try {
+                    Response resp = get();
+                    if (error != null || resp == null) {
+                        showMessage("Lỗi khi quét trả sách: " + (error != null ? error.getMessage() : "Không có phản hồi"),
+                                "Lỗi kết nối", JOptionPane.ERROR_MESSAGE);
+                        return;
+                    }
+                    if (resp.isOk()) {
+                        returnScanField.setText("");
+                        refreshAllTabs();
+                        showMessage("Đã thu hồi / nhận trả bản sao " + targetCopyId + " thành công!",
+                                "Quét trả thành công", JOptionPane.INFORMATION_MESSAGE);
+                    } else {
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : ("Không tìm thấy phiếu đang mượn cho bản sao: " + targetCopyId),
+                                "Không thể thu hồi", JOptionPane.WARNING_MESSAGE);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }.execute();
     }
 
     private static boolean isBorrowOverdue(BorrowRecord r) {

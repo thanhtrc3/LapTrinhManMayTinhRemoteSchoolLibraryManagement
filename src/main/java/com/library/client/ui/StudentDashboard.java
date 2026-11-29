@@ -132,7 +132,7 @@ public class StudentDashboard extends JFrame {
         this.searchButton = new JButton("Tìm");
         this.quickScanField = new JTextField(11);
         this.quickScanButton = new JButton("Quét mã");
-        this.loadQrFileButton = new JButton("Đọc tệp QR");
+        this.loadQrFileButton = new JButton("Quét ảnh/tệp QR");
 
         this.booksTableModel = createNonEditableModel("ID", "Tựa", "Tác giả", "Thể loại", "Năm", "Còn/Tổng");
         this.booksTable = new JTable(booksTableModel);
@@ -301,7 +301,7 @@ public class StudentDashboard extends JFrame {
         topBar.add(quickScanButton, gbc);
 
         gbc.gridx = 9;
-        loadQrFileButton.setToolTipText("Chọn tệp mã QR (.txt) đã lưu từ thư mục qr/ để tự động quét và chọn sách");
+        loadQrFileButton.setToolTipText("Chọn ảnh mã QR (.png) hoặc tệp (.txt) từ thư mục qr/ để tự động giải mã và chọn sách");
         topBar.add(loadQrFileButton, gbc);
 
         // 2. Cột trái: Bảng Danh mục sách (trên) + Bảng Gợi ý cho bạn (dưới)
@@ -696,9 +696,11 @@ public class StudentDashboard extends JFrame {
     }
 
     private void onLoadQrFromFile() {
-        JFileChooser chooser = new JFileChooser(new File("qr").exists() ? new File("qr") : new File("."));
-        chooser.setDialogTitle("Chọn tệp mã QR (.txt) để quét");
-        chooser.setFileFilter(new FileNameExtensionFilter("Tệp mã QR (*.txt)", "txt"));
+        Path qrDir = Path.of("qr");
+        QRCodeDialog.ensureSampleQrImages(qrDir);
+        JFileChooser chooser = new JFileChooser(qrDir.toFile().exists() ? qrDir.toFile() : new File("."));
+        chooser.setDialogTitle("Chọn ảnh Mã QR (.png) hoặc tệp (.txt) để quét");
+        chooser.setFileFilter(new FileNameExtensionFilter("Ảnh Mã QR & Tệp định danh (*.png, *.txt)", "png", "txt"));
         openModalDialogs++;
         int res;
         try {
@@ -711,10 +713,12 @@ public class StudentDashboard extends JFrame {
             return;
         }
         try {
-            String content = Files.readString(chooser.getSelectedFile().toPath(), StandardCharsets.UTF_8).trim();
-            if (!content.isEmpty()) {
-                quickScanField.setText(content);
+            String decoded = QRCodeDialog.decodeQrFile(chooser.getSelectedFile().toPath());
+            if (decoded != null && !decoded.isBlank()) {
+                quickScanField.setText(decoded.trim());
                 onQuickScan();
+            } else {
+                showMessage("Không giải mã được dữ liệu QR từ tệp đã chọn", "Lỗi giải mã QR", JOptionPane.WARNING_MESSAGE);
             }
         } catch (Exception ex) {
             showMessage("Không đọc được tệp QR: " + ex.getMessage(), "Lỗi đọc tệp", JOptionPane.ERROR_MESSAGE);
@@ -776,6 +780,7 @@ public class StudentDashboard extends JFrame {
                             onlyAvailableCheck.setSelected(false);
                             loadBooksAndSelect(copy.getBookId());
                         }
+                        detailStockLabel.setText("Đã quét bản sao: " + copy.getCopyId() + " (" + copy.getStatus() + ")");
                     } else {
                         showMessage(resp.getMessage() != null ? resp.getMessage() : ("Không tìm thấy sách với mã: " + scanCode),
                                 "Không tìm thấy mã", JOptionPane.WARNING_MESSAGE);
@@ -824,20 +829,10 @@ public class StudentDashboard extends JFrame {
             return;
         }
 
-        int defaultDays = (borrowDaysSpinner.getValue() instanceof Number n) ? n.intValue() : 14;
-        JSpinner daysSpinner = new JSpinner(new SpinnerNumberModel(Math.max(1, Math.min(30, defaultDays)), 1, 30, 1));
-        JPanel promptPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
-        promptPanel.add(new JLabel("Số ngày mượn (1 - 30 ngày) cho \"" + selected.getTitle() + "\":"));
-        promptPanel.add(daysSpinner);
-
-        int choice = showConfirmDialog(promptPanel, "Xác nhận mượn sách", JOptionPane.OK_CANCEL_OPTION);
-        if (choice != JOptionPane.OK_OPTION) {
-            return;
-        }
-
         final int bookId = selected.getId();
-        final int days = (Integer) daysSpinner.getValue();
-        borrowDaysSpinner.setValue(days);
+        final int days = (borrowDaysSpinner.getValue() instanceof Number n)
+                ? Math.max(1, Math.min(30, n.intValue()))
+                : 14;
         borrowButton.setEnabled(false);
 
         new SwingWorker<Response, Void>() {

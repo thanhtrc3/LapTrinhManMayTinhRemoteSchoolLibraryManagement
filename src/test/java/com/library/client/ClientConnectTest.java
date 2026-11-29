@@ -346,10 +346,16 @@ public class ClientConnectTest {
             assertEquals(2, copies.size());
             assertEquals("BK06-C01", copies.get(0).getCopyId());
 
-            // Lưu mã QR ra file .txt (B6)
+            // Lưu mã QR ra file .txt và ảnh .png (B6 + nâng cấp ảnh QR 2D)
             Path qrFile = QRCodeDialog.saveQrToFile(tempDir.resolve("qr"), copies.get(0).getCopyId(), copies.get(0).getQrData());
             assertTrue(Files.exists(qrFile));
             assertEquals("LIB|BK06-C01|BC-BK06-C01", Files.readString(qrFile, StandardCharsets.UTF_8));
+
+            Path qrPng = QRCodeDialog.saveQrToPng(tempDir.resolve("qr"), copies.get(0).getCopyId(), copies.get(0).getQrData());
+            assertTrue(Files.exists(qrPng));
+            assertTrue(Files.size(qrPng) > 500, "Ảnh PNG Mã QR phải có dữ liệu ảnh hợp lệ");
+            assertEquals("LIB|BK06-C01|BC-BK06-C01", QRCodeDialog.decodeQrFile(qrPng),
+                    "Giải mã ngược từ file ảnh .png phải trả về đúng chuỗi qrData");
 
             // 2. B6: Sinh viên mượn 1 bản sao -> Xóa sách đang mượn bị chặn với message từ server
             BorrowRecord activeBorrow = libraryService.borrowBook("sv001", added.getId(), 14);
