@@ -17,27 +17,45 @@ import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.nio.file.Path;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.List;
 
 /**
- * Màn hình chính dành cho Thủ thư (1000x650).
- * - Tab 1 (Task B6): Quản lý sách & Bản sao.
- * - Tab 2 (Task B7): Quản lý mượn trả toàn trường.
- * - Tab 3 (Task B8): Tài khoản, nhật ký & xử phạt (Bảng sinh viên, Thêm SV, Đặt lại mật khẩu, Mở khóa vi phạm, Bảng Audit mới nhất trên cùng).
+ * Màn hình chính dành cho Thủ thư (1000x650) - Thiết kế gom nhóm Master-Detail tận dụng mọi khoảng trống:
+ * - Thanh Header trên cùng: Tóm tắt chỉ số toàn trường theo thời gian thực (Tổng sách, Đang mượn, Quá hạn, SV bị khóa, Online, Ping, KB).
+ * - Tab 1 ("Kho sách, Bản sao & Mã QR"):
+ *     + Bên trái: Thanh lọc nhanh + Bảng Danh mục tựa sách + Các nút CRUD sách (Thêm, Sửa, Xóa, Sửa số bản sao, Làm mới).
+ *     + Bên phải (JSplitPane dọc): Bảng Bản sao vật lý (trên) + Khung Xem trực tiếp Mã QR 2D & qrData ngay tại chỗ (dưới).
+ * - Tab 2 ("Lưu thông: Mượn trả & Đặt trước toàn trường"):
+ *     + Nửa trên: Bảng Quản lý phiếu mượn toàn trường (Tìm MSSV, Chỉ quá hạn, Thu hồi/Trả, OVERDUE tô đỏ chữ trắng).
+ *     + Nửa dưới: Bảng Hàng đợi Đặt trước toàn trường (GET_ALL_RESERVATIONS - FIFO 48h).
+ * - Tab 3 ("Sinh viên, Xử phạt 3-Strike & Nhật ký Audit"):
+ *     + Nửa trên: Bảng Tài khoản sinh viên (lọc nhanh, Thêm SV, Đặt lại mật khẩu, Mở khóa vi phạm).
+ *     + Nửa dưới: Bảng Nhật ký hệ thống (Audit Log mới nhất trên cùng + bộ lọc theo loại hành động).
+ * - Tab 4 ("Đài phát thanh & Giám sát Server"):
+ *     + Cột trái: Phát thông báo toàn trường (ANNOUNCE) + nút điền mẫu nhanh + lịch sử phát trong phiên.
+ *     + Cột phải: Thống kê Server & Bảng danh sách Client đang kết nối (IP:port) tự động cập nhật mỗi 2 giây.
  */
 public class LibrarianDashboard extends JFrame {
     private static final Color COLOR_OVERDUE_BG = new Color(200, 30, 30);
     private static final DateTimeFormatter AUDIT_TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final DateTimeFormatter RES_TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     private final LibraryClient client;
     private final User currentUser;
     private final JTabbedPane tabbedPane;
     private final RealtimeListener realtimeListener;
 
-    // Tab 1: Quản lý sách & Bản sao
+    // Header tổng quan toàn trường
+    private final JLabel executiveSummaryLabel;
+    private final JButton refreshAllButton;
+
+    // Tab 1: Quản lý sách, Bản sao & Xem trực tiếp Mã QR
+    private final JTextField bookQuickFilterField;
     private final DefaultTableModel booksTableModel;
     private final JTable booksTable;
     private final DefaultTableModel copiesTableModel;
@@ -46,13 +64,19 @@ public class LibrarianDashboard extends JFrame {
     private final JButton editBookButton;
     private final JButton deleteBookButton;
     private final JButton editCopiesCountButton;
+    private final JButton addOneCopyButton;
+    private final JButton removeOneCopyButton;
     private final JButton viewQrButton;
+    private final JButton saveInlineQrButton;
     private final JButton refreshBooksButton;
+    private final JPanel inlineQrMatrixHolder;
+    private final JTextArea inlineQrTextArea;
 
+    private final List<Book> allLoadedBooks = new ArrayList<>();
     private final List<Book> currentBooks = new ArrayList<>();
     private final List<BookCopy> currentCopies = new ArrayList<>();
 
-    // Tab 2: Quản lý mượn trả
+    // Tab 2: Quản lý mượn trả & Đặt trước toàn trường
     private final JTextField studentFilterField;
     private final JCheckBox onlyOverdueCheck;
     private final JLabel borrowStatsLabel;
@@ -60,32 +84,45 @@ public class LibrarianDashboard extends JFrame {
     private final JTable allBorrowsTable;
     private final JButton refreshAllBorrowsButton;
     private final JButton recallBorrowButton;
+    private final DefaultTableModel allReservationsTableModel;
+    private final JTable allReservationsTable;
 
     private final List<BorrowRecord> allLoadedBorrows = new ArrayList<>();
     private final List<BorrowRecord> filteredBorrows = new ArrayList<>();
+    private final List<ReservationRecord> allLoadedReservations = new ArrayList<>();
 
     // Tab 3: Tài khoản, nhật ký & xử phạt
+    private final JTextField userQuickFilterField;
+    private final JCheckBox onlyBlockedUsersCheck;
     private final DefaultTableModel studentsTableModel;
     private final JTable studentsTable;
     private final JButton addStudentButton;
     private final JButton resetPasswordButton;
     private final JButton unblockUserButton;
     private final JButton refreshUsersAuditButton;
+    private final JComboBox<String> auditActionFilterCombo;
     private final DefaultTableModel auditTableModel;
     private final JTable auditTable;
 
+    private final List<User> allLoadedStudents = new ArrayList<>();
     private final List<User> currentStudents = new ArrayList<>();
+    private final List<AuditLog> allLoadedAudits = new ArrayList<>();
 
     // Tab 4: Giám sát & Loa thông báo (Task B9)
     private final JTextField announceTitleField;
     private final JTextArea announceContentArea;
     private final JButton announceButton;
+    private final JButton presetClosingButton;
+    private final JButton presetOverdueButton;
+    private final JButton presetNewBooksButton;
+    private final DefaultListModel<String> announceHistoryModel;
     private final JLabel serverStatsLabel;
     private final DefaultTableModel onlineClientsTableModel;
     private final JTable onlineClientsTable;
     private final JButton refreshStatsButton;
     private final javax.swing.Timer statsRefreshTimer;
     private volatile long lastSentAnnouncementAtMs;
+    private volatile ServerStats latestStats;
 
     private int openModalDialogs;
     private boolean pendingRealtimeRefresh;
@@ -97,7 +134,12 @@ public class LibrarianDashboard extends JFrame {
         this.tabbedPane = new JTabbedPane();
         this.realtimeListener = this::onRealtimeEvent;
 
+        // Header
+        this.executiveSummaryLabel = new JLabel();
+        this.refreshAllButton = new JButton("Làm mới toàn bộ");
+
         // Tab 1
+        this.bookQuickFilterField = new JTextField(16);
         this.booksTableModel = createNonEditableModel("ID", "Tựa", "Tác giả", "Thể loại", "Năm", "Tổng", "Còn");
         this.booksTable = new JTable(booksTableModel);
 
@@ -108,32 +150,48 @@ public class LibrarianDashboard extends JFrame {
         this.editBookButton = new JButton("Sửa");
         this.deleteBookButton = new JButton("Xóa");
         this.editCopiesCountButton = new JButton("Sửa số bản sao");
+        this.addOneCopyButton = new JButton("+1 Bản sao");
+        this.removeOneCopyButton = new JButton("-1 Bản sao");
         this.viewQrButton = new JButton("Xem QR");
+        this.saveInlineQrButton = new JButton("Lưu .txt");
         this.refreshBooksButton = new JButton("Làm mới");
+        this.inlineQrMatrixHolder = new JPanel(new BorderLayout());
+        this.inlineQrTextArea = new JTextArea(3, 18);
 
         // Tab 2
-        this.studentFilterField = new JTextField(16);
+        this.studentFilterField = new JTextField(14);
         this.onlyOverdueCheck = new JCheckBox("Chỉ quá hạn");
         this.borrowStatsLabel = new JLabel("Đang mượn: 0 · Quá hạn: 0");
         this.allBorrowsTableModel = createNonEditableModel("MSSV", "Tựa", "Mã bản sao", "Mượn", "Hạn", "Trả", "Trạng thái");
         this.allBorrowsTable = new JTable(allBorrowsTableModel);
         this.refreshAllBorrowsButton = new JButton("Làm mới");
         this.recallBorrowButton = new JButton("Thu hồi (Trả)");
+        this.allReservationsTableModel = createNonEditableModel("Mã", "MSSV", "Tựa sách", "Ngày đặt", "Hạn nhận (48h)", "Bản sao giữ", "Trạng thái");
+        this.allReservationsTable = new JTable(allReservationsTableModel);
 
         // Tab 3
+        this.userQuickFilterField = new JTextField(14);
+        this.onlyBlockedUsersCheck = new JCheckBox("Chỉ SV bị khóa");
         this.studentsTableModel = createNonEditableModel("MSSV", "Họ tên", "Email", "Vi phạm", "Trạng thái");
         this.studentsTable = new JTable(studentsTableModel);
         this.addStudentButton = new JButton("Thêm sinh viên");
         this.resetPasswordButton = new JButton("Đặt lại mật khẩu");
         this.unblockUserButton = new JButton("Mở khóa vi phạm");
         this.refreshUsersAuditButton = new JButton("Làm mới");
+        this.auditActionFilterCombo = new JComboBox<>(new String[]{
+                "Tất cả hành động", "BORROW", "RETURN", "RENEW", "RESERVE", "OVERDUE_STRIKE", "UNBLOCK", "EBOOK_DOWNLOAD"
+        });
         this.auditTableModel = createNonEditableModel("Thời gian", "Hành động", "Người dùng", "Chi tiết");
         this.auditTable = new JTable(auditTableModel);
 
         // Tab 4
-        this.announceTitleField = new JTextField(28);
-        this.announceContentArea = new JTextArea(4, 36);
+        this.announceTitleField = new JTextField(24);
+        this.announceContentArea = new JTextArea(4, 28);
         this.announceButton = new JButton("Phát thông báo toàn trường");
+        this.presetClosingButton = new JButton("Mẫu: Đóng cửa");
+        this.presetOverdueButton = new JButton("Mẫu: Nhắc quá hạn");
+        this.presetNewBooksButton = new JButton("Mẫu: Sách mới");
+        this.announceHistoryModel = new DefaultListModel<>();
         this.serverStatsLabel = new JLabel("Online: 0 · Ping TB: 0 ms · Đã gửi: 0 KB");
         this.onlineClientsTableModel = createNonEditableModel("STT", "Địa chỉ Client (IP:port)");
         this.onlineClientsTable = new JTable(onlineClientsTableModel);
@@ -145,15 +203,13 @@ public class LibrarianDashboard extends JFrame {
         });
 
         initFrame();
+        updateExecutiveHeader();
 
         if (this.client != null) {
             this.client.addListener(this.realtimeListener);
         }
 
-        loadBooks();
-        loadAllBorrows();
-        loadUsersAndAudits();
-        loadServerStats();
+        refreshAllTabs();
         this.statsRefreshTimer.start();
     }
 
@@ -169,14 +225,29 @@ public class LibrarianDashboard extends JFrame {
     private void initFrame() {
         setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
         setSize(1000, 650);
-        setMinimumSize(new Dimension(840, 520));
+        setMinimumSize(new Dimension(860, 540));
         setLocationRelativeTo(null);
-        setLayout(new BorderLayout());
+        setLayout(new BorderLayout(0, 4));
 
-        tabbedPane.addTab("Quản lý sách & Bản sao", buildBooksManagementTab());
-        tabbedPane.addTab("Quản lý mượn trả", buildBorrowsManagementTab());
-        tabbedPane.addTab("Tài khoản, nhật ký & xử phạt", buildAccountsAndAuditTab());
-        tabbedPane.addTab("Giám sát & Loa thông báo", buildMonitorAndAnnounceTab());
+        // Thanh Header tổng quan trên cùng
+        JPanel headerBar = new JPanel(new BorderLayout(10, 4));
+        headerBar.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 0, 1, 0, Color.LIGHT_GRAY),
+                BorderFactory.createEmptyBorder(6, 10, 6, 10)
+        ));
+        JLabel adminTitle = new JLabel("Thủ thư: " + currentUser.getFullName() + " (" + currentUser.getUsername() + ")");
+        adminTitle.setFont(adminTitle.getFont().deriveFont(Font.BOLD, 12.5f));
+        refreshAllButton.setToolTipText("Đồng bộ lại toàn bộ dữ liệu kho sách, mượn trả, tài khoản, nhật ký và thống kê Server");
+        refreshAllButton.addActionListener(e -> refreshAllTabs());
+
+        headerBar.add(adminTitle, BorderLayout.WEST);
+        headerBar.add(executiveSummaryLabel, BorderLayout.CENTER);
+        headerBar.add(refreshAllButton, BorderLayout.EAST);
+
+        tabbedPane.addTab("1. Kho sách, Bản sao & Mã QR", buildBooksManagementTab());
+        tabbedPane.addTab("2. Lưu thông: Mượn trả & Đặt trước", buildBorrowsManagementTab());
+        tabbedPane.addTab("3. Sinh viên, Xử phạt & Nhật ký Audit", buildAccountsAndAuditTab());
+        tabbedPane.addTab("4. Đài phát thanh & Giám sát Server", buildMonitorAndAnnounceTab());
 
         tabbedPane.addChangeListener(e -> {
             if (!isAnyDialogOpen()) {
@@ -184,6 +255,7 @@ public class LibrarianDashboard extends JFrame {
             }
         });
 
+        add(headerBar, BorderLayout.NORTH);
         add(tabbedPane, BorderLayout.CENTER);
 
         addWindowListener(new WindowAdapter() {
@@ -196,6 +268,30 @@ public class LibrarianDashboard extends JFrame {
                 }
             }
         });
+    }
+
+    private void updateExecutiveHeader() {
+        int totalBooks = allLoadedBooks.size();
+        int activeBorrows = 0;
+        int overdueBorrows = 0;
+        for (BorrowRecord r : allLoadedBorrows) {
+            if (r.getStatus() != BorrowStatus.RETURNED) {
+                activeBorrows++;
+                if (isBorrowOverdue(r)) {
+                    overdueBorrows++;
+                }
+            }
+        }
+        long blockedUsers = allLoadedStudents.stream().filter(User::isBlocked).count();
+        int online = latestStats != null ? latestStats.getOnlineClients() : 0;
+        long ping = latestStats != null ? latestStats.getAvgPingMs() : 0;
+        long sentBytes = latestStats != null ? Math.max(0L, latestStats.getTotalBytesSent()) : 0;
+        long sentKb = sentBytes == 0 ? 0 : Math.max(1L, sentBytes / 1024L);
+
+        executiveSummaryLabel.setText(String.format(
+                "   |   Đầu sách: %d   ·   Đang mượn: %d (Quá hạn: %d)   ·   SV bị khóa: %d   ·   Online: %d · Ping: %d ms · Đã gửi: %d KB",
+                totalBooks, activeBorrows, overdueBorrows, blockedUsers, online, ping, sentKb
+        ));
     }
 
     private void onRealtimeEvent(RealtimeEvent event) {
@@ -254,23 +350,24 @@ public class LibrarianDashboard extends JFrame {
     }
 
     // =========================================================================
-    // TAB 1: QUẢN LÝ SÁCH & BẢN SAO (Task B6)
+    // TAB 1: KHO SÁCH, BẢN SAO & XEM TRỰC TIẾP MÃ QR (Task B6 - Master-Detail)
     // =========================================================================
 
     private JPanel buildBooksManagementTab() {
         JPanel panel = new JPanel(new BorderLayout(8, 8));
-        panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+        panel.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
 
+        // Cột trái: Danh mục tựa sách + thanh tìm nhanh + các nút CRUD sách
         booksTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         booksTable.setRowHeight(24);
         booksTable.getTableHeader().setReorderingAllowed(false);
-        booksTable.getColumnModel().getColumn(0).setPreferredWidth(50);
-        booksTable.getColumnModel().getColumn(1).setPreferredWidth(250);
-        booksTable.getColumnModel().getColumn(2).setPreferredWidth(150);
-        booksTable.getColumnModel().getColumn(3).setPreferredWidth(130);
-        booksTable.getColumnModel().getColumn(4).setPreferredWidth(70);
-        booksTable.getColumnModel().getColumn(5).setPreferredWidth(70);
-        booksTable.getColumnModel().getColumn(6).setPreferredWidth(70);
+        booksTable.getColumnModel().getColumn(0).setPreferredWidth(42);
+        booksTable.getColumnModel().getColumn(1).setPreferredWidth(220);
+        booksTable.getColumnModel().getColumn(2).setPreferredWidth(135);
+        booksTable.getColumnModel().getColumn(3).setPreferredWidth(115);
+        booksTable.getColumnModel().getColumn(4).setPreferredWidth(58);
+        booksTable.getColumnModel().getColumn(5).setPreferredWidth(55);
+        booksTable.getColumnModel().getColumn(6).setPreferredWidth(55);
 
         booksTable.getSelectionModel().addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting()) {
@@ -284,57 +381,125 @@ public class LibrarianDashboard extends JFrame {
             }
         });
 
+        JPanel bookFilterBar = new JPanel(new BorderLayout(6, 2));
+        JPanel leftFilter = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        bookQuickFilterField.setToolTipText("Gõ tên sách, tác giả hoặc thể loại để lọc nhanh danh mục trong kho");
+        leftFilter.add(new JLabel("Lọc nhanh kho sách:"));
+        leftFilter.add(bookQuickFilterField);
+        refreshBooksButton.setToolTipText("Tải lại danh mục sách từ Server");
+        leftFilter.add(refreshBooksButton);
+        bookFilterBar.add(leftFilter, BorderLayout.WEST);
+
+        bookQuickFilterField.getDocument().addDocumentListener(new DocumentListener() {
+            @Override
+            public void insertUpdate(DocumentEvent e) {
+                applyBooksQuickFilter(getSelectedBook() != null ? getSelectedBook().getId() : null);
+            }
+
+            @Override
+            public void removeUpdate(DocumentEvent e) {
+                applyBooksQuickFilter(getSelectedBook() != null ? getSelectedBook().getId() : null);
+            }
+
+            @Override
+            public void changedUpdate(DocumentEvent e) {
+                applyBooksQuickFilter(getSelectedBook() != null ? getSelectedBook().getId() : null);
+            }
+        });
+
+        JPanel bookCrudBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 2));
+        addBookButton.setToolTipText("Thêm tựa sách mới và tự sinh các bản sao vật lý");
+        editBookButton.setToolTipText("Sửa thông tin tựa sách đang chọn");
+        deleteBookButton.setToolTipText("Xóa tựa sách đang chọn (chỉ xóa được khi không có bản sao đang mượn/giữ chỗ)");
+        editCopiesCountButton.setToolTipText("Đặt lại tổng số lượng bản sao của tựa sách đang chọn");
+
+        bookCrudBar.add(addBookButton);
+        bookCrudBar.add(editBookButton);
+        bookCrudBar.add(deleteBookButton);
+        bookCrudBar.add(editCopiesCountButton);
+
+        JPanel leftBooksPanel = new JPanel(new BorderLayout(4, 6));
+        leftBooksPanel.setBorder(BorderFactory.createTitledBorder("Danh mục tựa sách trong kho"));
+        leftBooksPanel.add(bookFilterBar, BorderLayout.NORTH);
+        leftBooksPanel.add(new JScrollPane(booksTable), BorderLayout.CENTER);
+        leftBooksPanel.add(bookCrudBar, BorderLayout.SOUTH);
+
+        // Cột phải: Bảng Bản sao vật lý (trên) + Khung Xem trực tiếp Mã QR 2D (dưới)
         copiesTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         copiesTable.setRowHeight(22);
         copiesTable.getTableHeader().setReorderingAllowed(false);
         copiesTable.getSelectionModel().addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting()) {
                 updateBookActionButtons();
+                updateInlineQrPreview();
             }
         });
 
-        JPanel booksPanel = new JPanel(new BorderLayout(4, 4));
-        booksPanel.add(new JLabel("Danh mục tựa sách:"), BorderLayout.NORTH);
-        booksPanel.add(new JScrollPane(booksTable), BorderLayout.CENTER);
+        JPanel copyBtnBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 2));
+        addOneCopyButton.setToolTipText("Thêm nhanh 1 bản sao vật lý mới cho tựa sách đang chọn");
+        removeOneCopyButton.setToolTipText("Xóa bản sao đang chọn (chỉ xóa được khi bản sao đang AVAILABLE)");
+        viewQrButton.setToolTipText("Mở hộp thoại phóng to mã QR của bản sao đang chọn");
 
-        JPanel copiesPanel = new JPanel(new BorderLayout(4, 4));
-        copiesPanel.add(new JLabel("Danh sách bản sao vật lý của sách đang chọn (copyId, barcode, status):"), BorderLayout.NORTH);
-        copiesPanel.add(new JScrollPane(copiesTable), BorderLayout.CENTER);
+        copyBtnBar.add(addOneCopyButton);
+        copyBtnBar.add(removeOneCopyButton);
+        copyBtnBar.add(viewQrButton);
 
-        JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, booksPanel, copiesPanel);
-        splitPane.setContinuousLayout(true);
-        splitPane.setResizeWeight(0.62);
-        splitPane.setDividerLocation(310);
+        JPanel copiesUpperPanel = new JPanel(new BorderLayout(4, 4));
+        copiesUpperPanel.setBorder(BorderFactory.createTitledBorder("Các bản sao vật lý của sách đang chọn"));
+        copiesUpperPanel.add(new JScrollPane(copiesTable), BorderLayout.CENTER);
+        copiesUpperPanel.add(copyBtnBar, BorderLayout.SOUTH);
 
-        JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
-        addBookButton.setToolTipText("Thêm tựa sách mới và tự sinh các bản sao vật lý");
-        editBookButton.setToolTipText("Sửa thông tin tựa sách đang chọn");
-        deleteBookButton.setToolTipText("Xóa tựa sách đang chọn (chỉ xóa được khi không có bản sao đang mượn/giữ chỗ)");
-        editCopiesCountButton.setToolTipText("Thêm hoặc bớt số lượng bản sao của tựa sách đang chọn");
-        viewQrButton.setToolTipText("Xem mã QR của bản sao đang chọn và lưu ra tệp .txt");
-        refreshBooksButton.setToolTipText("Tải lại danh mục sách từ Server");
+        // Khung xem trực tiếp Mã QR 2D ở góc dưới bên phải (không để trống diện tích)
+        JPanel inlineQrPanel = new JPanel(new BorderLayout(8, 4));
+        inlineQrPanel.setBorder(BorderFactory.createTitledBorder("Xem nhanh Mã QR & Định danh bản sao đang chọn"));
+        inlineQrMatrixHolder.setPreferredSize(new Dimension(120, 120));
+        inlineQrMatrixHolder.add(new QRCodeDialog.QrMatrixPanel("LIB|NONE|BC-NONE"), BorderLayout.CENTER);
+
+        inlineQrTextArea.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
+        inlineQrTextArea.setEditable(false);
+        inlineQrTextArea.setLineWrap(true);
+        inlineQrTextArea.setWrapStyleWord(true);
+        inlineQrTextArea.setText("Chọn một bản sao ở bảng trên để xem mã QR...");
+
+        JPanel qrRightBox = new JPanel(new BorderLayout(4, 4));
+        qrRightBox.add(new JScrollPane(inlineQrTextArea), BorderLayout.CENTER);
+        JPanel qrSaveBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        saveInlineQrButton.setToolTipText("Lưu ngay dữ liệu mã QR của bản sao đang chọn ra tệp qr/<copyId>.txt");
+        qrSaveBar.add(saveInlineQrButton);
+        qrRightBox.add(qrSaveBar, BorderLayout.SOUTH);
+
+        inlineQrPanel.add(inlineQrMatrixHolder, BorderLayout.WEST);
+        inlineQrPanel.add(qrRightBox, BorderLayout.CENTER);
+
+        JSplitPane rightSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, copiesUpperPanel, inlineQrPanel);
+        rightSplit.setContinuousLayout(true);
+        rightSplit.setResizeWeight(0.60);
+        rightSplit.setDividerLocation(290);
+
+        JSplitPane mainSplit = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, leftBooksPanel, rightSplit);
+        mainSplit.setContinuousLayout(true);
+        mainSplit.setResizeWeight(0.60);
+        mainSplit.setDividerLocation(575);
 
         editBookButton.setEnabled(false);
         deleteBookButton.setEnabled(false);
         editCopiesCountButton.setEnabled(false);
+        addOneCopyButton.setEnabled(false);
+        removeOneCopyButton.setEnabled(false);
         viewQrButton.setEnabled(false);
+        saveInlineQrButton.setEnabled(false);
 
         addBookButton.addActionListener(e -> onAddBook());
         editBookButton.addActionListener(e -> onEditBook());
         deleteBookButton.addActionListener(e -> onDeleteBook());
         editCopiesCountButton.addActionListener(e -> onEditCopiesCount());
+        addOneCopyButton.addActionListener(e -> onAddSingleCopy());
+        removeOneCopyButton.addActionListener(e -> onRemoveSelectedCopy());
         viewQrButton.addActionListener(e -> onViewQr());
+        saveInlineQrButton.addActionListener(e -> onSaveInlineQrTxt());
         refreshBooksButton.addActionListener(e -> loadBooks());
 
-        buttonPanel.add(refreshBooksButton);
-        buttonPanel.add(addBookButton);
-        buttonPanel.add(editBookButton);
-        buttonPanel.add(deleteBookButton);
-        buttonPanel.add(editCopiesCountButton);
-        buttonPanel.add(viewQrButton);
-
-        panel.add(splitPane, BorderLayout.CENTER);
-        panel.add(buttonPanel, BorderLayout.SOUTH);
+        panel.add(mainSplit, BorderLayout.CENTER);
         return panel;
     }
 
@@ -362,10 +527,34 @@ public class LibrarianDashboard extends JFrame {
 
     private void updateBookActionButtons() {
         boolean hasBook = getSelectedBook() != null;
+        BookCopy selectedCopy = getSelectedCopy();
         editBookButton.setEnabled(hasBook);
         deleteBookButton.setEnabled(hasBook);
         editCopiesCountButton.setEnabled(hasBook);
-        viewQrButton.setEnabled(hasBook && !currentCopies.isEmpty());
+        addOneCopyButton.setEnabled(hasBook);
+        removeOneCopyButton.setEnabled(selectedCopy != null && selectedCopy.getStatus() == CopyStatus.AVAILABLE);
+        viewQrButton.setEnabled(hasBook && selectedCopy != null);
+        saveInlineQrButton.setEnabled(hasBook && selectedCopy != null);
+    }
+
+    private void updateInlineQrPreview() {
+        BookCopy copy = getSelectedCopy();
+        inlineQrMatrixHolder.removeAll();
+        if (copy == null) {
+            inlineQrMatrixHolder.add(new QRCodeDialog.QrMatrixPanel("LIB|NONE|BC-NONE"), BorderLayout.CENTER);
+            inlineQrTextArea.setText("Chọn một bản sao để xem mã QR...");
+        } else {
+            String qrData = copy.getQrData() != null
+                    ? copy.getQrData()
+                    : ("LIB|" + copy.getCopyId() + "|BC-" + copy.getCopyId());
+            inlineQrMatrixHolder.add(new QRCodeDialog.QrMatrixPanel(qrData), BorderLayout.CENTER);
+            inlineQrTextArea.setText(" Bản sao: " + copy.getCopyId()
+                    + "\n Barcode: " + copy.getBarcode()
+                    + "\n Trạng thái: " + copy.getStatus()
+                    + "\n Chuỗi QR: " + qrData);
+        }
+        inlineQrMatrixHolder.revalidate();
+        inlineQrMatrixHolder.repaint();
     }
 
     public void loadBooks() {
@@ -394,39 +583,59 @@ public class LibrarianDashboard extends JFrame {
             protected void done() {
                 try {
                     List<Book> books = get();
-                    currentBooks.clear();
-                    booksTableModel.setRowCount(0);
-
-                    int rowToSelect = -1;
-                    for (int i = 0; i < books.size(); i++) {
-                        Book b = books.get(i);
-                        currentBooks.add(b);
-                        booksTableModel.addRow(new Object[]{
-                                b.getId(), b.getTitle(), b.getAuthor(), b.getCategory(),
-                                b.getPublishYear(), b.getTotalCopies(), b.getAvailableCopies()
-                        });
-                        if (prevBookId != null && b.getId() == prevBookId) {
-                            rowToSelect = i;
-                        }
-                    }
-
-                    if (rowToSelect >= 0 && rowToSelect < booksTable.getRowCount()) {
-                        booksTable.setRowSelectionInterval(rowToSelect, rowToSelect);
-                        loadCopiesForBook(currentBooks.get(rowToSelect).getId());
-                    } else {
-                        clearCopiesTable();
-                    }
-                    updateBookActionButtons();
+                    allLoadedBooks.clear();
+                    allLoadedBooks.addAll(books);
+                    applyBooksQuickFilter(prevBookId);
+                    updateExecutiveHeader();
                 } catch (Exception ignored) {
                 }
             }
         }.execute();
     }
 
+    private void applyBooksQuickFilter(Integer prevBookId) {
+        String kw = bookQuickFilterField.getText() == null ? "" : bookQuickFilterField.getText().trim().toLowerCase(Locale.ROOT);
+        currentBooks.clear();
+        booksTableModel.setRowCount(0);
+
+        int rowToSelect = -1;
+        for (Book b : allLoadedBooks) {
+            if (!kw.isEmpty()) {
+                String haystack = ((b.getTitle() != null ? b.getTitle() : "") + " "
+                        + (b.getAuthor() != null ? b.getAuthor() : "") + " "
+                        + (b.getCategory() != null ? b.getCategory() : "")).toLowerCase(Locale.ROOT);
+                if (!haystack.contains(kw)) {
+                    continue;
+                }
+            }
+            int idx = currentBooks.size();
+            currentBooks.add(b);
+            booksTableModel.addRow(new Object[]{
+                    b.getId(), b.getTitle(), b.getAuthor(), b.getCategory(),
+                    b.getPublishYear(), b.getTotalCopies(), b.getAvailableCopies()
+            });
+            if (prevBookId != null && b.getId() == prevBookId) {
+                rowToSelect = idx;
+            }
+        }
+
+        if (rowToSelect >= 0 && rowToSelect < booksTable.getRowCount()) {
+            booksTable.setRowSelectionInterval(rowToSelect, rowToSelect);
+            loadCopiesForBook(currentBooks.get(rowToSelect).getId());
+        } else if (booksTable.getRowCount() > 0 && prevBookId == null) {
+            booksTable.setRowSelectionInterval(0, 0);
+            loadCopiesForBook(currentBooks.get(0).getId());
+        } else {
+            clearCopiesTable();
+        }
+        updateBookActionButtons();
+    }
+
     private void clearCopiesTable() {
         currentCopies.clear();
         copiesTableModel.setRowCount(0);
         updateBookActionButtons();
+        updateInlineQrPreview();
     }
 
     public void loadCopiesForBook(int bookId) {
@@ -469,10 +678,79 @@ public class LibrarianDashboard extends JFrame {
                         copiesTable.setRowSelectionInterval(0, 0);
                     }
                     updateBookActionButtons();
+                    updateInlineQrPreview();
                 } catch (Exception ignored) {
                 }
             }
         }.execute();
+    }
+
+    private void onAddSingleCopy() {
+        Book selected = getSelectedBook();
+        if (selected == null) return;
+        final int bookId = selected.getId();
+        new SwingWorker<Response, Void>() {
+            @Override
+            protected Response doInBackground() {
+                try {
+                    return client.send(CommandType.ADD_COPY, Map.of("bookId", bookId));
+                } catch (Exception ex) {
+                    return null;
+                }
+            }
+
+            @Override
+            protected void done() {
+                loadBooks();
+            }
+        }.execute();
+    }
+
+    private void onRemoveSelectedCopy() {
+        BookCopy copy = getSelectedCopy();
+        if (copy == null) return;
+        if (copy.getStatus() != CopyStatus.AVAILABLE) {
+            showMessage("Chỉ có thể xóa bản sao đang ở trạng thái AVAILABLE", "Không thể xóa", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        final String copyId = copy.getCopyId();
+        new SwingWorker<Response, Void>() {
+            @Override
+            protected Response doInBackground() {
+                try {
+                    return client.send(CommandType.REMOVE_COPY, Map.of("copyId", copyId));
+                } catch (Exception ex) {
+                    return null;
+                }
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    Response resp = get();
+                    loadBooks();
+                    if (resp != null && !resp.isOk()) {
+                        showMessage(resp.getMessage(), "Lỗi xóa bản sao", JOptionPane.ERROR_MESSAGE);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }.execute();
+    }
+
+    private void onSaveInlineQrTxt() {
+        BookCopy copy = getSelectedCopy();
+        if (copy == null) return;
+        try {
+            String qrData = copy.getQrData() != null
+                    ? copy.getQrData()
+                    : ("LIB|" + copy.getCopyId() + "|BC-" + copy.getCopyId());
+            Path saved = QRCodeDialog.saveQrToFile(Path.of("qr"), copy.getCopyId(), qrData);
+            showMessage("Đã lưu mã QR vào tệp:\n" + saved.toAbsolutePath(),
+                    "Lưu thành công", JOptionPane.INFORMATION_MESSAGE);
+        } catch (Exception ex) {
+            showMessage("Không thể lưu tệp QR: " + ex.getMessage(), "Lỗi ghi tệp", JOptionPane.ERROR_MESSAGE);
+        }
     }
 
     private void onAddBook() {
@@ -741,26 +1019,33 @@ public class LibrarianDashboard extends JFrame {
     }
 
     // =========================================================================
-    // TAB 2: QUẢN LÝ MƯỢN TRẢ TOÀN TRƯỜNG (Task B7)
+    // TAB 2: LƯU THÔNG — MƯỢN TRẢ & HÀNG ĐỢI ĐẶT TRƯỚC TOÀN TRƯỜNG (Task B7)
     // =========================================================================
 
     private JPanel buildBorrowsManagementTab() {
         JPanel panel = new JPanel(new BorderLayout(8, 8));
-        panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+        panel.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
 
+        // Nửa trên: Quản lý phiếu mượn toàn trường
         JPanel topPanel = new JPanel(new BorderLayout(8, 4));
         JPanel filterBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
-        studentFilterField.setToolTipText("Nhập MSSV để lọc nhanh danh sách phiếu mượn trên bảng");
+        studentFilterField.setToolTipText("Nhập MSSV để lọc nhanh danh sách phiếu mượn và đặt trước trên bảng");
         onlyOverdueCheck.setToolTipText("Chỉ hiển thị các phiếu mượn đã quá hạn trả");
-        refreshAllBorrowsButton.setToolTipText("Tải lại toàn bộ danh sách mượn trả từ Server");
+        refreshAllBorrowsButton.setToolTipText("Tải lại toàn bộ danh sách mượn trả và đặt trước từ Server");
 
         filterBar.add(new JLabel("Tìm MSSV:"));
         filterBar.add(studentFilterField);
         filterBar.add(onlyOverdueCheck);
         filterBar.add(refreshAllBorrowsButton);
 
+        JPanel rightTopBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 2));
+        recallBorrowButton.setToolTipText("Thu hồi (đánh dấu đã trả) đối với bản sao của phiếu mượn đang chọn");
+        recallBorrowButton.setEnabled(false);
+        rightTopBar.add(borrowStatsLabel);
+        rightTopBar.add(recallBorrowButton);
+
         topPanel.add(filterBar, BorderLayout.WEST);
-        topPanel.add(borrowStatsLabel, BorderLayout.EAST);
+        topPanel.add(rightTopBar, BorderLayout.EAST);
 
         allBorrowsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         allBorrowsTable.setRowHeight(24);
@@ -800,10 +1085,24 @@ public class LibrarianDashboard extends JFrame {
             }
         });
 
-        JPanel bottomPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
-        recallBorrowButton.setToolTipText("Thu hồi (đánh dấu đã trả) đối với bản sao của phiếu mượn đang chọn");
-        recallBorrowButton.setEnabled(false);
-        bottomPanel.add(recallBorrowButton);
+        JPanel borrowsBox = new JPanel(new BorderLayout(4, 4));
+        borrowsBox.setBorder(BorderFactory.createTitledBorder("Danh sách phiếu mượn sách toàn trường (Phiếu quá hạn OVERDUE tô nền đỏ chữ trắng)"));
+        borrowsBox.add(topPanel, BorderLayout.NORTH);
+        borrowsBox.add(new JScrollPane(allBorrowsTable), BorderLayout.CENTER);
+
+        // Nửa dưới: Hàng đợi đặt trước toàn trường (FIFO 48h)
+        allReservationsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        allReservationsTable.setRowHeight(23);
+        allReservationsTable.getTableHeader().setReorderingAllowed(false);
+
+        JPanel reservationsBox = new JPanel(new BorderLayout(4, 4));
+        reservationsBox.setBorder(BorderFactory.createTitledBorder("Hàng đợi Đặt trước & Giữ chỗ toàn trường (Tự động phân phối bản sao FIFO 48h khi có sách trả)"));
+        reservationsBox.add(new JScrollPane(allReservationsTable), BorderLayout.CENTER);
+
+        JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, borrowsBox, reservationsBox);
+        splitPane.setContinuousLayout(true);
+        splitPane.setResizeWeight(0.64);
+        splitPane.setDividerLocation(315);
 
         studentFilterField.getDocument().addDocumentListener(new DocumentListener() {
             @Override
@@ -826,9 +1125,7 @@ public class LibrarianDashboard extends JFrame {
         refreshAllBorrowsButton.addActionListener(e -> loadAllBorrows());
         recallBorrowButton.addActionListener(e -> onRecallSelectedBorrow());
 
-        panel.add(topPanel, BorderLayout.NORTH);
-        panel.add(new JScrollPane(allBorrowsTable), BorderLayout.CENTER);
-        panel.add(bottomPanel, BorderLayout.SOUTH);
+        panel.add(splitPane, BorderLayout.CENTER);
         return panel;
     }
 
@@ -856,30 +1153,36 @@ public class LibrarianDashboard extends JFrame {
     public void loadAllBorrows() {
         if (client == null || !client.isConnected()) return;
 
-        new SwingWorker<List<BorrowRecord>, Void>() {
+        new SwingWorker<Void, Void>() {
+            private List<BorrowRecord> borrows = Collections.emptyList();
+            private List<ReservationRecord> reservations = Collections.emptyList();
+
             @Override
             @SuppressWarnings("unchecked")
-            protected List<BorrowRecord> doInBackground() {
+            protected Void doInBackground() {
                 try {
                     Response resp = client.send(CommandType.GET_ALL_BORROWS);
                     if (resp != null && resp.isOk() && resp.getData() instanceof List<?> rawList) {
-                        return (List<BorrowRecord>) rawList;
+                        borrows = (List<BorrowRecord>) rawList;
+                    }
+                    Response resResp = client.send(CommandType.GET_ALL_RESERVATIONS);
+                    if (resResp != null && resResp.isOk() && resResp.getData() instanceof List<?> rawRes) {
+                        reservations = (List<ReservationRecord>) rawRes;
                     }
                 } catch (Exception ignored) {
                 }
-                return Collections.emptyList();
+                return null;
             }
 
             @Override
             protected void done() {
-                try {
-                    List<BorrowRecord> list = get();
-                    allLoadedBorrows.clear();
-                    allLoadedBorrows.addAll(list);
-                    updateBorrowStatsLabel();
-                    applyBorrowsFilter();
-                } catch (Exception ignored) {
-                }
+                allLoadedBorrows.clear();
+                allLoadedBorrows.addAll(borrows);
+                allLoadedReservations.clear();
+                allLoadedReservations.addAll(reservations);
+                updateBorrowStatsLabel();
+                applyBorrowsFilter();
+                updateExecutiveHeader();
             }
         }.execute();
     }
@@ -940,6 +1243,26 @@ public class LibrarianDashboard extends JFrame {
             allBorrowsTable.setRowSelectionInterval(rowToSelect, rowToSelect);
         }
         updateRecallButtonState();
+
+        // Đồng bộ lọc MSSV cho bảng Hàng đợi đặt trước bên dưới
+        allReservationsTableModel.setRowCount(0);
+        for (ReservationRecord res : allLoadedReservations) {
+            if (!mssvKeyword.isEmpty()) {
+                String sid = res.getStudentId() == null ? "" : res.getStudentId().toLowerCase(Locale.ROOT);
+                if (!sid.contains(mssvKeyword)) {
+                    continue;
+                }
+            }
+            allReservationsTableModel.addRow(new Object[]{
+                    res.getId(),
+                    res.getStudentId(),
+                    res.getBookTitle(),
+                    res.getReservationDate() != null ? res.getReservationDate().format(RES_TIME_FMT) : "—",
+                    res.getExpiryDate() != null ? res.getExpiryDate().format(RES_TIME_FMT) : "—",
+                    res.getAssignedCopyId() != null ? res.getAssignedCopyId() : "Đang chờ",
+                    res.getStatus()
+            });
+        }
     }
 
     private void onRecallSelectedBorrow() {
@@ -981,8 +1304,7 @@ public class LibrarianDashboard extends JFrame {
                         return;
                     }
                     if (resp.isOk()) {
-                        loadAllBorrows();
-                        loadBooks();
+                        refreshAllTabs();
                         showMessage(resp.getMessage() != null ? resp.getMessage() : "Thu hồi sách thành công",
                                 "Thành công", JOptionPane.INFORMATION_MESSAGE);
                     } else {
@@ -996,14 +1318,14 @@ public class LibrarianDashboard extends JFrame {
     }
 
     // =========================================================================
-    // TAB 3: TÀI KHOẢN, NHẬT KÝ & XỬ PHẠT (Task B8)
+    // TAB 3: TÀI KHOẢN SINH VIÊN, XỬ PHẠT 3-STRIKE & NHẬT KÝ AUDIT (Task B8)
     // =========================================================================
 
     private JPanel buildAccountsAndAuditTab() {
         JPanel panel = new JPanel(new BorderLayout(8, 8));
-        panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+        panel.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
 
-        // Nửa trên: Bảng sinh viên + 3 nút chức năng
+        // Nửa trên: Bảng sinh viên + thanh lọc + các nút thao tác
         studentsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         studentsTable.setRowHeight(24);
         studentsTable.getTableHeader().setReorderingAllowed(false);
@@ -1042,7 +1364,15 @@ public class LibrarianDashboard extends JFrame {
             }
         });
 
-        JPanel studentBtnPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
+        JPanel studentToolbar = new JPanel(new BorderLayout(8, 2));
+        JPanel studentFilterBox = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        userQuickFilterField.setToolTipText("Gõ MSSV hoặc họ tên để lọc nhanh tài khoản sinh viên");
+        onlyBlockedUsersCheck.setToolTipText("Chỉ hiển thị các sinh viên đang bị khóa quyền mượn (>= 3 lần vi phạm)");
+        studentFilterBox.add(new JLabel("Tìm SV:"));
+        studentFilterBox.add(userQuickFilterField);
+        studentFilterBox.add(onlyBlockedUsersCheck);
+
+        JPanel studentBtnPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
         addStudentButton.setToolTipText("Mở hộp thoại thêm tài khoản sinh viên mới");
         resetPasswordButton.setToolTipText("Đặt lại mật khẩu mới cho sinh viên đang chọn");
         unblockUserButton.setToolTipText("Mở khóa vi phạm (đặt lại số vi phạm về 0) cho sinh viên đang chọn");
@@ -1056,33 +1386,65 @@ public class LibrarianDashboard extends JFrame {
         unblockUserButton.addActionListener(e -> onUnblockSelectedStudent());
         refreshUsersAuditButton.addActionListener(e -> loadUsersAndAudits());
 
+        userQuickFilterField.getDocument().addDocumentListener(new DocumentListener() {
+            @Override
+            public void insertUpdate(DocumentEvent e) {
+                applyUsersAndAuditsFilter(getSelectedStudent() != null ? getSelectedStudent().getUsername() : null);
+            }
+
+            @Override
+            public void removeUpdate(DocumentEvent e) {
+                applyUsersAndAuditsFilter(getSelectedStudent() != null ? getSelectedStudent().getUsername() : null);
+            }
+
+            @Override
+            public void changedUpdate(DocumentEvent e) {
+                applyUsersAndAuditsFilter(getSelectedStudent() != null ? getSelectedStudent().getUsername() : null);
+            }
+        });
+        onlyBlockedUsersCheck.addActionListener(e ->
+                applyUsersAndAuditsFilter(getSelectedStudent() != null ? getSelectedStudent().getUsername() : null));
+
         studentBtnPanel.add(refreshUsersAuditButton);
         studentBtnPanel.add(addStudentButton);
         studentBtnPanel.add(resetPasswordButton);
         studentBtnPanel.add(unblockUserButton);
 
-        JPanel upperPanel = new JPanel(new BorderLayout(4, 4));
-        upperPanel.add(new JLabel("Danh sách tài khoản sinh viên (MSSV, Họ tên, Email, Vi phạm, Trạng thái):"), BorderLayout.NORTH);
-        upperPanel.add(new JScrollPane(studentsTable), BorderLayout.CENTER);
-        upperPanel.add(studentBtnPanel, BorderLayout.SOUTH);
+        studentToolbar.add(studentFilterBox, BorderLayout.WEST);
+        studentToolbar.add(studentBtnPanel, BorderLayout.EAST);
 
-        // Nửa dưới: Bảng nhật ký hệ thống (AuditLog mới nhất trên cùng)
+        JPanel upperPanel = new JPanel(new BorderLayout(4, 4));
+        upperPanel.setBorder(BorderFactory.createTitledBorder("Quản lý Tài khoản Sinh viên & Xử phạt 3-Strike (Tài khoản bị khóa tô nền đỏ chữ trắng)"));
+        upperPanel.add(studentToolbar, BorderLayout.NORTH);
+        upperPanel.add(new JScrollPane(studentsTable), BorderLayout.CENTER);
+
+        // Nửa dưới: Bảng nhật ký hệ thống (AuditLog mới nhất trên cùng) + Bộ lọc hành động
         auditTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         auditTable.setRowHeight(22);
         auditTable.getTableHeader().setReorderingAllowed(false);
-        auditTable.getColumnModel().getColumn(0).setPreferredWidth(150);
-        auditTable.getColumnModel().getColumn(1).setPreferredWidth(130);
-        auditTable.getColumnModel().getColumn(2).setPreferredWidth(110);
-        auditTable.getColumnModel().getColumn(3).setPreferredWidth(450);
+        auditTable.getColumnModel().getColumn(0).setPreferredWidth(145);
+        auditTable.getColumnModel().getColumn(1).setPreferredWidth(125);
+        auditTable.getColumnModel().getColumn(2).setPreferredWidth(105);
+        auditTable.getColumnModel().getColumn(3).setPreferredWidth(460);
+
+        JPanel auditHeaderBar = new JPanel(new BorderLayout(8, 2));
+        auditHeaderBar.add(new JLabel("Sắp xếp thời gian mới nhất ở trên cùng:"), BorderLayout.WEST);
+        JPanel auditFilterRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        auditActionFilterCombo.setToolTipText("Lọc nhật ký hệ thống theo loại hành động");
+        auditActionFilterCombo.addActionListener(e -> populateFilteredAuditTable());
+        auditFilterRight.add(new JLabel("Lọc hành động:"));
+        auditFilterRight.add(auditActionFilterCombo);
+        auditHeaderBar.add(auditFilterRight, BorderLayout.EAST);
 
         JPanel lowerPanel = new JPanel(new BorderLayout(4, 4));
-        lowerPanel.add(new JLabel("Nhật ký hệ thống (Audit Log — mới nhất trên cùng):"), BorderLayout.NORTH);
+        lowerPanel.setBorder(BorderFactory.createTitledBorder("Nhật ký hoạt động hệ thống (Audit Log — Lưu vết toàn bộ Mượn, Trả, Gia hạn, Đặt trước, E-Book, Khóa/Mở khóa)"));
+        lowerPanel.add(auditHeaderBar, BorderLayout.NORTH);
         lowerPanel.add(new JScrollPane(auditTable), BorderLayout.CENTER);
 
         JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, upperPanel, lowerPanel);
         splitPane.setContinuousLayout(true);
-        splitPane.setResizeWeight(0.5);
-        splitPane.setDividerLocation(270);
+        splitPane.setResizeWeight(0.50);
+        splitPane.setDividerLocation(255);
 
         panel.add(splitPane, BorderLayout.CENTER);
         return panel;
@@ -1129,35 +1491,16 @@ public class LibrarianDashboard extends JFrame {
 
             @Override
             protected void done() {
-                currentStudents.clear();
-                studentsTableModel.setRowCount(0);
-
-                int rowToSelect = -1;
+                allLoadedStudents.clear();
                 for (User u : users) {
-                    if (u.getRole() != Role.STUDENT) {
-                        continue;
-                    }
-                    int idx = currentStudents.size();
-                    currentStudents.add(u);
-                    studentsTableModel.addRow(new Object[]{
-                            u.getUsername(),
-                            u.getFullName(),
-                            u.getEmail() != null ? u.getEmail() : "—",
-                            u.getViolationCount(),
-                            u.isBlocked() ? "Bị khóa" : "Bình thường"
-                    });
-                    if (prevUsername != null && prevUsername.equalsIgnoreCase(u.getUsername())) {
-                        rowToSelect = idx;
+                    if (u.getRole() == Role.STUDENT) {
+                        allLoadedStudents.add(u);
                     }
                 }
-                if (rowToSelect >= 0 && rowToSelect < studentsTable.getRowCount()) {
-                    studentsTable.setRowSelectionInterval(rowToSelect, rowToSelect);
-                }
-                updateStudentActionButtons();
 
-                // Sắp xếp nhật ký mới nhất trên cùng
-                List<AuditLog> sortedAudits = new ArrayList<>(audits);
-                sortedAudits.sort((a, b) -> {
+                allLoadedAudits.clear();
+                allLoadedAudits.addAll(audits);
+                allLoadedAudits.sort((a, b) -> {
                     if (a.getTimestamp() != null && b.getTimestamp() != null) {
                         int cmp = b.getTimestamp().compareTo(a.getTimestamp());
                         if (cmp != 0) return cmp;
@@ -1165,17 +1508,70 @@ public class LibrarianDashboard extends JFrame {
                     return Long.compare(b.getId(), a.getId());
                 });
 
-                auditTableModel.setRowCount(0);
-                for (AuditLog log : sortedAudits) {
-                    auditTableModel.addRow(new Object[]{
-                            log.getTimestamp() != null ? log.getTimestamp().format(AUDIT_TIME_FMT) : "—",
-                            log.getAction(),
-                            log.getActorUsername(),
-                            log.getDetails()
-                    });
-                }
+                applyUsersAndAuditsFilter(prevUsername);
+                populateFilteredAuditTable();
+                updateExecutiveHeader();
             }
         }.execute();
+    }
+
+    private void applyUsersAndAuditsFilter(String prevUsername) {
+        String kw = userQuickFilterField.getText() == null ? "" : userQuickFilterField.getText().trim().toLowerCase(Locale.ROOT);
+        boolean onlyBlocked = onlyBlockedUsersCheck.isSelected();
+
+        currentStudents.clear();
+        studentsTableModel.setRowCount(0);
+
+        int rowToSelect = -1;
+        for (User u : allLoadedStudents) {
+            if (onlyBlocked && !u.isBlocked()) {
+                continue;
+            }
+            if (!kw.isEmpty()) {
+                String text = ((u.getUsername() != null ? u.getUsername() : "") + " "
+                        + (u.getFullName() != null ? u.getFullName() : "") + " "
+                        + (u.getEmail() != null ? u.getEmail() : "")).toLowerCase(Locale.ROOT);
+                if (!text.contains(kw)) {
+                    continue;
+                }
+            }
+            int idx = currentStudents.size();
+            currentStudents.add(u);
+            studentsTableModel.addRow(new Object[]{
+                    u.getUsername(),
+                    u.getFullName(),
+                    u.getEmail() != null && !u.getEmail().isBlank() ? u.getEmail() : "—",
+                    u.getViolationCount(),
+                    u.isBlocked() ? "Bị khóa" : "Bình thường"
+            });
+            if (prevUsername != null && prevUsername.equalsIgnoreCase(u.getUsername())) {
+                rowToSelect = idx;
+            }
+        }
+        if (rowToSelect >= 0 && rowToSelect < studentsTable.getRowCount()) {
+            studentsTable.setRowSelectionInterval(rowToSelect, rowToSelect);
+        }
+        updateStudentActionButtons();
+    }
+
+    private void populateFilteredAuditTable() {
+        Object sel = auditActionFilterCombo.getSelectedItem();
+        String actionFilter = sel == null ? "Tất cả hành động" : sel.toString();
+
+        auditTableModel.setRowCount(0);
+        for (AuditLog log : allLoadedAudits) {
+            if (!"Tất cả hành động".equals(actionFilter)) {
+                if (log.getAction() == null || !actionFilter.equalsIgnoreCase(log.getAction().name())) {
+                    continue;
+                }
+            }
+            auditTableModel.addRow(new Object[]{
+                    log.getTimestamp() != null ? log.getTimestamp().format(AUDIT_TIME_FMT) : "—",
+                    log.getAction(),
+                    log.getActorUsername(),
+                    log.getDetails()
+            });
+        }
     }
 
     private void onAddStudent() {
@@ -1355,16 +1751,16 @@ public class LibrarianDashboard extends JFrame {
     }
 
     // =========================================================================
-    // TAB 4: GIÁM SÁT & LOA THÔNG BÁO (Task B9)
+    // TAB 4: ĐÀI PHÁT THANH & GIÁM SÁT SERVER (Task B9 - Bố cục 2 cột Trái-Phải)
     // =========================================================================
 
     private JPanel buildMonitorAndAnnounceTab() {
         JPanel panel = new JPanel(new BorderLayout(8, 8));
-        panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+        panel.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
 
-        // Nửa trên: Ô Tiêu đề + JTextArea Nội dung + JButton "Phát thông báo toàn trường"
+        // Cột trái: Đài phát thanh thông báo toàn trường + Nút mẫu điền nhanh + Lịch sử phát
         JPanel announcePanel = new JPanel(new BorderLayout(6, 6));
-        announcePanel.setBorder(BorderFactory.createTitledBorder("Phát thông báo toàn trường (UDP Multicast / Realtime Broadcast)"));
+        announcePanel.setBorder(BorderFactory.createTitledBorder("Đài phát thanh thông báo toàn trường (UDP Multicast 224.0.0.100:9999)"));
 
         JPanel formPanel = new JPanel(new GridBagLayout());
         GridBagConstraints gbc = new GridBagConstraints();
@@ -1376,42 +1772,67 @@ public class LibrarianDashboard extends JFrame {
         announceContentArea.setWrapStyleWord(true);
         announceContentArea.setToolTipText("Nhập nội dung chi tiết của thông báo toàn trường");
 
-        gbc.gridx = 0;
-        gbc.gridy = 0;
-        gbc.weightx = 0;
-        gbc.fill = GridBagConstraints.NONE;
+        JPanel presetBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        presetClosingButton.setToolTipText("Điền nhanh mẫu thông báo thư viện sắp đóng cửa");
+        presetOverdueButton.setToolTipText("Điền nhanh mẫu thông báo nhắc sinh viên trả sách quá hạn");
+        presetNewBooksButton.setToolTipText("Điền nhanh mẫu thông báo thư viện vừa cập nhật đầu sách mới");
+
+        presetClosingButton.addActionListener(e -> {
+            announceTitleField.setText("Thông báo giờ đóng cửa");
+            announceContentArea.setText("Thư viện sẽ đóng cửa sau 15 phút nữa. Xin mời các bạn sinh viên hoàn tất thủ tục mượn/trả tại quầy.");
+        });
+        presetOverdueButton.addActionListener(e -> {
+            announceTitleField.setText("Nhắc nhở hoàn trả sách quá hạn");
+            announceContentArea.setText("Đề nghị các bạn sinh viên có sách mượn quá hạn khẩn trương mang trả để tránh bị khóa tài khoản (quy tắc 3-Strike).");
+        });
+        presetNewBooksButton.addActionListener(e -> {
+            announceTitleField.setText("Thông báo bổ sung sách mới");
+            announceContentArea.setText("Thư viện vừa nhập thêm nhiều đầu sách và E-Book mới. Mời các bạn tra cứu trên Tab 1.");
+        });
+
+        presetBar.add(presetClosingButton);
+        presetBar.add(presetOverdueButton);
+        presetBar.add(presetNewBooksButton);
+
+        gbc.gridx = 0; gbc.gridy = 0; gbc.gridwidth = 2; gbc.weightx = 1.0; gbc.fill = GridBagConstraints.HORIZONTAL;
+        formPanel.add(presetBar, gbc);
+
+        gbc.gridx = 0; gbc.gridy = 1; gbc.gridwidth = 1; gbc.weightx = 0; gbc.fill = GridBagConstraints.NONE;
         formPanel.add(new JLabel("Tiêu đề:"), gbc);
 
-        gbc.gridx = 1;
-        gbc.weightx = 1.0;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
+        gbc.gridx = 1; gbc.weightx = 1.0; gbc.fill = GridBagConstraints.HORIZONTAL;
         formPanel.add(announceTitleField, gbc);
 
-        gbc.gridx = 0;
-        gbc.gridy = 1;
-        gbc.weightx = 0;
-        gbc.fill = GridBagConstraints.NONE;
+        gbc.gridx = 0; gbc.gridy = 2; gbc.weightx = 0; gbc.fill = GridBagConstraints.NONE;
         formPanel.add(new JLabel("Nội dung:"), gbc);
 
-        gbc.gridx = 1;
-        gbc.weightx = 1.0;
-        gbc.weighty = 1.0;
-        gbc.fill = GridBagConstraints.BOTH;
+        gbc.gridx = 1; gbc.weightx = 1.0; gbc.weighty = 0.55; gbc.fill = GridBagConstraints.BOTH;
         formPanel.add(new JScrollPane(announceContentArea), gbc);
 
-        JPanel announceBtnBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 2));
+        JPanel announceBtnBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 2));
         announceButton.setToolTipText("Gửi lệnh ANNOUNCE lên Server để phát thông báo tới toàn bộ Client");
         announceButton.addActionListener(e -> onSendAnnouncement());
         announceBtnBar.add(announceButton);
 
-        announcePanel.add(formPanel, BorderLayout.CENTER);
-        announcePanel.add(announceBtnBar, BorderLayout.SOUTH);
+        gbc.gridx = 0; gbc.gridy = 3; gbc.gridwidth = 2; gbc.weighty = 0; gbc.fill = GridBagConstraints.HORIZONTAL;
+        formPanel.add(announceBtnBar, gbc);
 
-        // Nửa dưới: JTable client online (IP:port) + JLabel thống kê + JButton Làm mới (Timer 5s tự làm mới)
+        JPanel historyBox = new JPanel(new BorderLayout(4, 4));
+        historyBox.setBorder(BorderFactory.createTitledBorder("Các thông báo đã phát trong phiên làm việc"));
+        JList<String> historyList = new JList<>(announceHistoryModel);
+        historyBox.add(new JScrollPane(historyList), BorderLayout.CENTER);
+
+        gbc.gridx = 0; gbc.gridy = 4; gbc.gridwidth = 2; gbc.weighty = 0.45; gbc.fill = GridBagConstraints.BOTH;
+        formPanel.add(historyBox, gbc);
+
+        announcePanel.add(formPanel, BorderLayout.CENTER);
+
+        // Cột phải: Giám sát kết nối Socket & Thống kê băng thông Server
         JPanel statsPanel = new JPanel(new BorderLayout(6, 6));
-        statsPanel.setBorder(BorderFactory.createTitledBorder("Giám sát kết nối & Thống kê Server (Tự động làm mới mỗi 5 giây)"));
+        statsPanel.setBorder(BorderFactory.createTitledBorder("Giám sát kết nối Socket & Băng thông Server (Tự động làm mới mỗi 2 giây)"));
 
         JPanel statsHeader = new JPanel(new BorderLayout(8, 4));
+        serverStatsLabel.setFont(serverStatsLabel.getFont().deriveFont(Font.BOLD, 12.5f));
         statsHeader.add(serverStatsLabel, BorderLayout.WEST);
 
         refreshStatsButton.setToolTipText("Gửi lệnh GET_SERVER_STATS để cập nhật ngay danh sách Client online và băng thông");
@@ -1423,16 +1844,16 @@ public class LibrarianDashboard extends JFrame {
         onlineClientsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         onlineClientsTable.setRowHeight(24);
         onlineClientsTable.getTableHeader().setReorderingAllowed(false);
-        onlineClientsTable.getColumnModel().getColumn(0).setPreferredWidth(70);
-        onlineClientsTable.getColumnModel().getColumn(0).setMaxWidth(100);
+        onlineClientsTable.getColumnModel().getColumn(0).setPreferredWidth(65);
+        onlineClientsTable.getColumnModel().getColumn(0).setMaxWidth(90);
 
         statsPanel.add(statsHeader, BorderLayout.NORTH);
         statsPanel.add(new JScrollPane(onlineClientsTable), BorderLayout.CENTER);
 
-        JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, announcePanel, statsPanel);
+        JSplitPane splitPane = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, announcePanel, statsPanel);
         splitPane.setContinuousLayout(true);
-        splitPane.setResizeWeight(0.45);
-        splitPane.setDividerLocation(240);
+        splitPane.setResizeWeight(0.48);
+        splitPane.setDividerLocation(465);
 
         panel.add(splitPane, BorderLayout.CENTER);
         return panel;
@@ -1478,6 +1899,8 @@ public class LibrarianDashboard extends JFrame {
                         return;
                     }
                     if (resp.isOk()) {
+                        String timeStr = LocalDateTime.now().format(AUDIT_TIME_FMT);
+                        announceHistoryModel.add(0, "[" + timeStr + "] " + title + " — " + content);
                         announceTitleField.setText("");
                         announceContentArea.setText("");
                         loadUsersAndAudits();
@@ -1515,6 +1938,7 @@ public class LibrarianDashboard extends JFrame {
                 try {
                     ServerStats stats = get();
                     if (stats == null) return;
+                    latestStats = stats;
 
                     long sentBytes = Math.max(0L, stats.getTotalBytesSent());
                     long sentKb = sentBytes == 0 ? 0 : Math.max(1L, sentBytes / 1024L);
@@ -1529,6 +1953,7 @@ public class LibrarianDashboard extends JFrame {
                             onlineClientsTableModel.addRow(new Object[]{i + 1, addrs.get(i)});
                         }
                     }
+                    updateExecutiveHeader();
                 } catch (Exception ignored) {
                 }
             }

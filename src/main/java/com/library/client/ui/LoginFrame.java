@@ -11,10 +11,9 @@ import javax.swing.*;
 import java.awt.*;
 
 /**
- * Màn hình Đăng nhập hệ thống Thư viện (Task B2):
- * - Ô Host (placeholder 127.0.0.1), Port (8888), Username, Password.
- * - Nút Đăng nhập, Kiểm tra kết nối, Tự tìm Server trong LAN, Cài đặt.
- * - Mọi thao tác mạng chạy trên SwingWorker để không làm treo giao diện.
+ * Màn hình Đăng nhập hệ thống Thư viện (Task B2 - Thiết kế gọn 2 khối):
+ * - Khối 1: Thông tin đăng nhập (Tài khoản, Mật khẩu, nút Đăng nhập).
+ * - Khối 2: Kết nối máy chủ (Host:Port trên cùng 1 hàng, nhãn trạng thái, Kiểm tra kết nối, Tự tìm LAN, Cài đặt).
  */
 public class LoginFrame extends JFrame {
     private static final Color COLOR_OK = new Color(0, 128, 0);
@@ -38,10 +37,10 @@ public class LoginFrame extends JFrame {
     public LoginFrame(ClientConfig config) {
         super("Hệ thống Quản lý Thư viện Trường học - Đăng nhập");
         this.config = config;
-        this.hostField = SettingsDialog.createPlaceholderTextField(ClientConfig.DEFAULT_HOST, 18);
-        this.portField = SettingsDialog.createPlaceholderTextField(String.valueOf(ClientConfig.DEFAULT_PORT), 18);
-        this.usernameField = new JTextField(18);
-        this.passwordField = new JPasswordField(18);
+        this.hostField = SettingsDialog.createPlaceholderTextField(ClientConfig.DEFAULT_HOST, 13);
+        this.portField = SettingsDialog.createPlaceholderTextField(String.valueOf(ClientConfig.DEFAULT_PORT), 6);
+        this.usernameField = new JTextField(20);
+        this.passwordField = new JPasswordField(20);
         this.statusLabel = new JLabel("Chưa kiểm tra kết nối");
         this.loginButton = new JButton("Đăng nhập");
         this.pingButton = new JButton("Kiểm tra kết nối");
@@ -50,77 +49,139 @@ public class LoginFrame extends JFrame {
 
         initComponents();
         pack();
-        setMinimumSize(new Dimension(480, 310));
+        setMinimumSize(new Dimension(470, 320));
+        setResizable(false);
         setLocationRelativeTo(null);
     }
 
     private void initComponents() {
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        setLayout(new BorderLayout(10, 10));
+        JPanel root = new JPanel(new BorderLayout(8, 8));
+        root.setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
 
-        // Nếu config đã có cấu hình khác mặc định thì điền sẵn; nếu để trống vẫn hiện placeholder 127.0.0.1 / 8888
         hostField.setText(config.getHost());
         portField.setText(String.valueOf(config.getPort()));
 
-        JPanel formPanel = new JPanel(new GridBagLayout());
-        formPanel.setBorder(BorderFactory.createEmptyBorder(16, 20, 8, 20));
+        // Tiêu đề hệ thống gọn ở trên cùng
+        JPanel headerPanel = new JPanel(new BorderLayout(4, 2));
+        headerPanel.setBorder(BorderFactory.createEmptyBorder(0, 4, 4, 4));
+        JLabel titleLabel = new JLabel("HỆ THỐNG QUẢN LÝ MƯỢN/TRẢ SÁCH THƯ VIỆN TRƯỜNG HỌC");
+        titleLabel.setFont(titleLabel.getFont().deriveFont(Font.BOLD, 13f));
+        JLabel subLabel = new JLabel("Đăng nhập bằng tài khoản Sinh viên (VD: sv001) hoặc Thủ thư (admin)");
+        headerPanel.add(titleLabel, BorderLayout.NORTH);
+        headerPanel.add(subLabel, BorderLayout.SOUTH);
+
+        // Khối 1: Tài khoản đăng nhập
+        JPanel authPanel = new JPanel(new GridBagLayout());
+        authPanel.setBorder(BorderFactory.createTitledBorder("1. Tài khoản đăng nhập"));
         GridBagConstraints gbc = new GridBagConstraints();
-        gbc.insets = new Insets(6, 6, 6, 6);
+        gbc.insets = new Insets(5, 6, 5, 6);
         gbc.anchor = GridBagConstraints.WEST;
 
-        addRow(formPanel, gbc, 0, "Host (IP):", hostField);
-        addRow(formPanel, gbc, 1, "Port:", portField);
-        addRow(formPanel, gbc, 2, "Tài khoản:", usernameField);
-        addRow(formPanel, gbc, 3, "Mật khẩu:", passwordField);
-
         gbc.gridx = 0;
-        gbc.gridy = 4;
-        gbc.gridwidth = 1;
-        gbc.fill = GridBagConstraints.NONE;
+        gbc.gridy = 0;
         gbc.weightx = 0;
-        formPanel.add(new JLabel("Trạng thái:"), gbc);
+        gbc.fill = GridBagConstraints.NONE;
+        authPanel.add(new JLabel("Tài khoản:"), gbc);
 
         gbc.gridx = 1;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
         gbc.weightx = 1.0;
-        formPanel.add(statusLabel, gbc);
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        usernameField.setToolTipText("Nhập mã sinh viên (sv001, sv002...) hoặc tài khoản thủ thư (admin)");
+        authPanel.add(usernameField, gbc);
 
+        gbc.gridx = 0;
+        gbc.gridy = 1;
+        gbc.weightx = 0;
+        gbc.fill = GridBagConstraints.NONE;
+        authPanel.add(new JLabel("Mật khẩu:"), gbc);
+
+        gbc.gridx = 1;
+        gbc.weightx = 1.0;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        passwordField.setToolTipText("Nhập mật khẩu đăng nhập");
+        authPanel.add(passwordField, gbc);
+
+        gbc.gridx = 1;
+        gbc.gridy = 2;
+        gbc.weightx = 1.0;
+        gbc.fill = GridBagConstraints.NONE;
+        gbc.anchor = GridBagConstraints.EAST;
+        loginButton.setPreferredSize(new Dimension(140, 28));
         loginButton.setToolTipText("Đăng nhập vào hệ thống thư viện");
+        authPanel.add(loginButton, gbc);
+
+        // Khối 2: Kết nối máy chủ (gộp Host + Port trên cùng 1 dòng + thanh công cụ mạng)
+        JPanel netPanel = new JPanel(new GridBagLayout());
+        netPanel.setBorder(BorderFactory.createTitledBorder("2. Kết nối Máy chủ (TCP / UDP LAN)"));
+        GridBagConstraints ngbc = new GridBagConstraints();
+        ngbc.insets = new Insets(4, 6, 4, 6);
+        ngbc.anchor = GridBagConstraints.WEST;
+
+        ngbc.gridx = 0;
+        ngbc.gridy = 0;
+        ngbc.weightx = 0;
+        ngbc.fill = GridBagConstraints.NONE;
+        netPanel.add(new JLabel("Host (IP):"), ngbc);
+
+        ngbc.gridx = 1;
+        ngbc.weightx = 1.0;
+        ngbc.fill = GridBagConstraints.HORIZONTAL;
+        hostField.setToolTipText("Địa chỉ IP hoặc hostname của Server (để trống = 127.0.0.1)");
+        netPanel.add(hostField, ngbc);
+
+        ngbc.gridx = 2;
+        ngbc.weightx = 0;
+        ngbc.fill = GridBagConstraints.NONE;
+        netPanel.add(new JLabel("Port:"), ngbc);
+
+        ngbc.gridx = 3;
+        ngbc.weightx = 0.35;
+        ngbc.fill = GridBagConstraints.HORIZONTAL;
+        portField.setToolTipText("Cổng TCP của Server (để trống = 8888)");
+        netPanel.add(portField, ngbc);
+
+        ngbc.gridx = 0;
+        ngbc.gridy = 1;
+        ngbc.weightx = 0;
+        ngbc.fill = GridBagConstraints.NONE;
+        netPanel.add(new JLabel("Trạng thái:"), ngbc);
+
+        ngbc.gridx = 1;
+        ngbc.gridwidth = 3;
+        ngbc.weightx = 1.0;
+        ngbc.fill = GridBagConstraints.HORIZONTAL;
+        netPanel.add(statusLabel, ngbc);
+
+        JPanel netActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 2));
         pingButton.setToolTipText("Gửi gói PING kiểm tra kết nối tới Server (tối đa 2 giây)");
         discoverButton.setToolTipText("Gửi gói UDP Broadcast tự tìm địa chỉ IP của Server trong mạng LAN");
         settingsButton.setToolTipText("Mở hộp thoại lưu cấu hình Host và Port vào config.properties");
+        netActions.add(pingButton);
+        netActions.add(discoverButton);
+        netActions.add(settingsButton);
+
+        ngbc.gridx = 0;
+        ngbc.gridy = 2;
+        ngbc.gridwidth = 4;
+        ngbc.fill = GridBagConstraints.HORIZONTAL;
+        netPanel.add(netActions, ngbc);
 
         loginButton.addActionListener(e -> onLogin());
         pingButton.addActionListener(e -> onPingTest());
         discoverButton.addActionListener(e -> onDiscoverLan());
         settingsButton.addActionListener(e -> onOpenSettings());
-
         usernameField.addActionListener(e -> onLogin());
         passwordField.addActionListener(e -> onLogin());
 
-        JPanel actionPanel = new JPanel(new FlowLayout(FlowLayout.CENTER, 8, 8));
-        actionPanel.add(loginButton);
-        actionPanel.add(pingButton);
-        actionPanel.add(discoverButton);
-        actionPanel.add(settingsButton);
+        JPanel centerStack = new JPanel(new BorderLayout(0, 8));
+        centerStack.add(authPanel, BorderLayout.NORTH);
+        centerStack.add(netPanel, BorderLayout.CENTER);
 
-        add(formPanel, BorderLayout.CENTER);
-        add(actionPanel, BorderLayout.SOUTH);
+        root.add(headerPanel, BorderLayout.NORTH);
+        root.add(centerStack, BorderLayout.CENTER);
+        setContentPane(root);
         getRootPane().setDefaultButton(loginButton);
-    }
-
-    private static void addRow(JPanel panel, GridBagConstraints gbc, int row, String label, JComponent field) {
-        gbc.gridx = 0;
-        gbc.gridy = row;
-        gbc.gridwidth = 1;
-        gbc.fill = GridBagConstraints.NONE;
-        gbc.weightx = 0;
-        panel.add(new JLabel(label), gbc);
-
-        gbc.gridx = 1;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.weightx = 1.0;
-        panel.add(field, gbc);
     }
 
     private String resolveCurrentHost() {
@@ -151,7 +212,7 @@ public class LoginFrame extends JFrame {
     private void onPingTest() {
         String host = resolveCurrentHost();
         int port = resolveCurrentPort();
-        resetStatusLabel("Đang kiểm tra kết nối...");
+        resetStatusLabel("Đang kiểm tra kết nối tới " + host + ":" + port + "...");
         setControlsEnabled(false);
 
         new SwingWorker<Boolean, Void>() {

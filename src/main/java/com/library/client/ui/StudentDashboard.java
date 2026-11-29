@@ -14,12 +14,14 @@ import com.library.common.net.ResponseStatus;
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
+import javax.swing.filechooser.FileNameExtensionFilter;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -29,11 +31,16 @@ import java.util.*;
 import java.util.List;
 
 /**
- * Màn hình chính dành cho Sinh viên (900x600).
- * - Tab 1 (B3): Tra cứu sách (Fuzzy search, lọc thể loại, lọc còn sách), Mượn (1-30 ngày), Đặt trước, Tải E-Book.
- * - Tab 2 (B4): Sách đang mượn (OVERDUE tô đỏ chữ trắng, Trả sách, Gia hạn +7 ngày).
- * - Tab 3 (B4): Sách đặt trước (còn < 6h tô vàng, Hủy đặt trước).
- * - Tab 4 (B5): Gợi ý cho bạn (GET_RECOMMENDATIONS) + RealtimeListener tự làm mới không cần bấm nút.
+ * Màn hình chính dành cho Sinh viên (900x600) - Thiết kế gom nhóm Master-Detail gọn gàng:
+ * - Thanh Header trên cùng: Hiển thị thông tin sinh viên + thống kê nhanh Đang mượn / Quá hạn / Đặt trước theo thời gian thực.
+ * - Tab 1 ("Tra cứu, Quét mã & Gợi ý sách"):
+ *     + Thanh công cụ hợp nhất: Từ khóa (lọc realtime khi gõ), Thể loại, Chỉ sách còn, Quét mã Barcode/QR + Đọc file QR (.txt).
+ *     + Bên trái (JSplitPane dọc): Bảng Danh mục sách (trên) + Bảng Gợi ý thông minh cho bạn (dưới).
+ *     + Bên phải (Khung Chi tiết & Thao tác): Thông tin chi tiết sách đang chọn, JSpinner số ngày mượn (1-30),
+ *       các nút Mượn / Đặt trước / Tải E-Book và thanh tiến trình JProgressBar 3 bước.
+ * - Tab 2 ("Mượn trả & Đặt trước cá nhân"):
+ *     + Gộp Bảng Sách đang mượn (nửa trên - OVERDUE tô đỏ chữ trắng, Gia hạn +7 ngày, Trả sách)
+ *       và Bảng Sách đặt trước (nửa dưới - còn < 6h tô vàng, Hủy đặt trước) trên cùng một màn hình để tận dụng tối đa không gian.
  */
 public class StudentDashboard extends JFrame {
     private static final String ALL_CATEGORIES = "Tất cả";
@@ -49,25 +56,47 @@ public class StudentDashboard extends JFrame {
     private volatile String lastAnnouncementText = "";
     private volatile long lastAnnouncementAtMs;
 
-    // Tab 1: Tra cứu & Mượn sách
+    // Header tổng quan
+    private final JLabel studentSummaryLabel;
+    private final JButton refreshAllButton;
+
+    // Tab 1: Tra cứu, Quét mã, Gợi ý & Khung chi tiết bên phải
     private final JTextField searchField;
     private final JComboBox<String> categoryCombo;
     private final JCheckBox onlyAvailableCheck;
     private final JButton searchButton;
     private final JTextField quickScanField;
     private final JButton quickScanButton;
+    private final JButton loadQrFileButton;
     private final DefaultTableModel booksTableModel;
     private final JTable booksTable;
+
+    // Khung chi tiết sách & thao tác bên phải Tab 1
+    private final JLabel detailIdIsbnLabel;
+    private final JLabel detailTitleLabel;
+    private final JLabel detailAuthorLabel;
+    private final JLabel detailCategoryYearLabel;
+    private final JLabel detailStockLabel;
+    private final JLabel detailEbookLabel;
+    private final JSpinner borrowDaysSpinner;
     private final JButton borrowButton;
     private final JButton reserveButton;
     private final JButton downloadEbookButton;
     private final JProgressBar ebookProgressBar;
 
+    // Khung Gợi ý cho bạn (gộp ở nửa dưới bên trái Tab 1)
+    private final DefaultTableModel recommendationsTableModel;
+    private final JTable recommendationsTable;
+    private final JButton refreshRecommendationsButton;
+
     private final List<Book> currentBooks = new ArrayList<>();
+    private final List<Book> currentRecommendations = new ArrayList<>();
     private final Set<String> knownCategories = new LinkedHashSet<>();
     private boolean updatingCategoryCombo;
+    private boolean syncingTableSelection;
+    private final javax.swing.Timer liveSearchTimer;
 
-    // Tab 2: Sách đang mượn
+    // Tab 2: Sách đang mượn (trên) & Sách đặt trước (dưới)
     private final DefaultTableModel borrowsTableModel;
     private final JTable borrowsTable;
     private final JButton returnBookButton;
@@ -75,19 +104,11 @@ public class StudentDashboard extends JFrame {
     private final JButton refreshBorrowsButton;
     private final List<BorrowRecord> currentBorrows = new ArrayList<>();
 
-    // Tab 3: Sách đặt trước
     private final DefaultTableModel reservationsTableModel;
     private final JTable reservationsTable;
     private final JButton cancelReservationButton;
     private final JButton refreshReservationsButton;
     private final List<ReservationRecord> currentReservations = new ArrayList<>();
-
-    // Tab 4: Gợi ý cho bạn
-    private final DefaultTableModel recommendationsTableModel;
-    private final JTable recommendationsTable;
-    private final JButton refreshRecommendationsButton;
-    private final List<Book> currentRecommendations = new ArrayList<>();
-    private final javax.swing.Timer liveSearchTimer;
 
     private int openModalDialogs;
     private boolean pendingRealtimeRefresh;
@@ -100,53 +121,62 @@ public class StudentDashboard extends JFrame {
         this.realtimeListener = this::onRealtimeEvent;
         this.multicastListener = new MulticastClientListener(this::onMulticastAnnouncement);
 
-        // Khởi tạo thành phần Tab 1
-        this.searchField = new JTextField(18);
+        // Header
+        this.studentSummaryLabel = new JLabel();
+        this.refreshAllButton = new JButton("Làm mới toàn bộ");
+
+        // Tab 1: Tìm kiếm & Quét mã
+        this.searchField = new JTextField(15);
         this.categoryCombo = new JComboBox<>(new String[]{ALL_CATEGORIES});
         this.onlyAvailableCheck = new JCheckBox("Chỉ sách còn");
         this.searchButton = new JButton("Tìm");
-        this.quickScanField = new JTextField(14);
+        this.quickScanField = new JTextField(11);
         this.quickScanButton = new JButton("Quét mã");
+        this.loadQrFileButton = new JButton("Đọc tệp QR");
 
         this.booksTableModel = createNonEditableModel("ID", "Tựa", "Tác giả", "Thể loại", "Năm", "Còn/Tổng");
         this.booksTable = new JTable(booksTableModel);
 
-        this.borrowButton = new JButton("Mượn");
+        this.detailIdIsbnLabel = new JLabel("Mã sách: — | ISBN: —");
+        this.detailTitleLabel = new JLabel("<html><b>Chưa chọn sách</b></html>");
+        this.detailAuthorLabel = new JLabel("Tác giả: —");
+        this.detailCategoryYearLabel = new JLabel("Thể loại: — | Năm XB: —");
+        this.detailStockLabel = new JLabel("Kho bản sao: —");
+        this.detailEbookLabel = new JLabel("E-Book: —");
+        this.borrowDaysSpinner = new JSpinner(new SpinnerNumberModel(14, 1, 30, 1));
+        this.borrowButton = new JButton("Mượn sách");
         this.reserveButton = new JButton("Đặt trước");
-        this.downloadEbookButton = new JButton("Tải E-Book");
+        this.downloadEbookButton = new JButton("Tải E-Book (PDF)");
         this.ebookProgressBar = new JProgressBar(0, 100);
 
-        // Khởi tạo thành phần Tab 2
+        this.recommendationsTableModel = createNonEditableModel("ID", "Tựa", "Tác giả", "Thể loại", "Năm", "Còn/Tổng");
+        this.recommendationsTable = new JTable(recommendationsTableModel);
+        this.refreshRecommendationsButton = new JButton("Làm mới gợi ý");
+
+        // Tab 2: Sách đang mượn & Đặt trước
         this.borrowsTableModel = createNonEditableModel("Tựa", "Mã bản sao", "Ngày mượn", "Hạn trả", "Trạng thái", "Gia hạn");
         this.borrowsTable = new JTable(borrowsTableModel);
         this.returnBookButton = new JButton("Trả sách");
         this.renewBookButton = new JButton("Gia hạn (+7 ngày)");
         this.refreshBorrowsButton = new JButton("Làm mới");
 
-        // Khởi tạo thành phần Tab 3
         this.reservationsTableModel = createNonEditableModel("Tựa", "Ngày đặt", "Hạn nhận", "Trạng thái");
         this.reservationsTable = new JTable(reservationsTableModel);
         this.cancelReservationButton = new JButton("Hủy đặt trước");
         this.refreshReservationsButton = new JButton("Làm mới");
 
-        // Khởi tạo thành phần Tab 4
-        this.recommendationsTableModel = createNonEditableModel("ID", "Tựa", "Tác giả", "Thể loại", "Năm", "Còn/Tổng");
-        this.recommendationsTable = new JTable(recommendationsTableModel);
-        this.refreshRecommendationsButton = new JButton("Làm mới");
         this.liveSearchTimer = new javax.swing.Timer(250, e -> loadBooks(true));
         this.liveSearchTimer.setRepeats(false);
 
         initFrame();
+        updateHeaderSummary();
 
         if (this.client != null) {
             this.client.addListener(this.realtimeListener);
         }
         this.multicastListener.start();
 
-        loadBooks(false);
-        loadMyBorrows();
-        loadMyReservations();
-        loadRecommendations();
+        refreshAllTabs();
     }
 
     private static DefaultTableModel createNonEditableModel(String... columns) {
@@ -161,14 +191,27 @@ public class StudentDashboard extends JFrame {
     private void initFrame() {
         setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
         setSize(900, 600);
-        setMinimumSize(new Dimension(760, 480));
+        setMinimumSize(new Dimension(780, 500));
         setLocationRelativeTo(null);
-        setLayout(new BorderLayout());
+        setLayout(new BorderLayout(0, 4));
 
-        tabbedPane.addTab("Tra cứu & Mượn sách", buildCatalogTab());
-        tabbedPane.addTab("Sách đang mượn", buildBorrowsTab());
-        tabbedPane.addTab("Sách đặt trước", buildReservationsTab());
-        tabbedPane.addTab("Gợi ý cho bạn", buildRecommendationsTab());
+        // Thanh Header tổng quan trên cùng
+        JPanel headerBar = new JPanel(new BorderLayout(10, 4));
+        headerBar.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 0, 1, 0, Color.LIGHT_GRAY),
+                BorderFactory.createEmptyBorder(6, 10, 6, 10)
+        ));
+        JLabel userTitle = new JLabel("Sinh viên: " + currentUser.getFullName() + " (" + currentUser.getUsername() + ")");
+        userTitle.setFont(userTitle.getFont().deriveFont(Font.BOLD, 12.5f));
+        refreshAllButton.setToolTipText("Đồng bộ lại toàn bộ danh mục sách, phiếu mượn, đặt trước và gợi ý từ Server");
+        refreshAllButton.addActionListener(e -> refreshAllTabs());
+
+        headerBar.add(userTitle, BorderLayout.WEST);
+        headerBar.add(studentSummaryLabel, BorderLayout.CENTER);
+        headerBar.add(refreshAllButton, BorderLayout.EAST);
+
+        tabbedPane.addTab("1. Tra cứu, Quét mã & Gợi ý sách", buildCatalogAndRecommendationsTab());
+        tabbedPane.addTab("2. Hồ sơ Mượn trả & Đặt trước của tôi", buildBorrowsAndReservationsTab());
 
         tabbedPane.addChangeListener(e -> {
             if (!isAnyDialogOpen()) {
@@ -176,6 +219,7 @@ public class StudentDashboard extends JFrame {
             }
         });
 
+        add(headerBar, BorderLayout.NORTH);
         add(tabbedPane, BorderLayout.CENTER);
 
         addWindowListener(new WindowAdapter() {
@@ -191,95 +235,140 @@ public class StudentDashboard extends JFrame {
         });
     }
 
+    private void updateHeaderSummary() {
+        int activeCount = currentBorrows.size();
+        long overdueCount = currentBorrows.stream().filter(StudentDashboard::isBorrowOverdue).count();
+        long pendingRes = currentReservations.stream().filter(r -> r.getStatus() == ReservationStatus.PENDING).count();
+        String statusText = currentUser.isBlocked() ? "ĐANG BỊ KHÓA MƯỢN" : "Bình thường";
+        studentSummaryLabel.setText(String.format(
+                "   |   Đang mượn: %d/%d cuốn   ·   Quá hạn: %d   ·   Đặt trước: %d   ·   Trạng thái: %s",
+                activeCount, Math.max(3, currentUser.getMaxBorrowQuota()), overdueCount, pendingRes, statusText
+        ));
+        if (overdueCount > 0 || currentUser.isBlocked()) {
+            studentSummaryLabel.setForeground(COLOR_OVERDUE_BG);
+        } else {
+            Color defaultFg = UIManager.getColor("Label.foreground");
+            studentSummaryLabel.setForeground(defaultFg != null ? defaultFg : Color.BLACK);
+        }
+    }
+
     // =========================================================================
-    // TAB 1: TRA CỨU & MƯỢN SÁCH (Task B3)
+    // TAB 1: TRA CỨU, QUÉT MÃ, GỢI Ý & KHUNG CHI TIẾT THAO TÁC (GỘP B3 + B5 + B10 + B11)
     // =========================================================================
 
-    private JPanel buildCatalogTab() {
-        JPanel panel = new JPanel(new BorderLayout(8, 8));
-        panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+    private JPanel buildCatalogAndRecommendationsTab() {
+        JPanel panel = new JPanel(new BorderLayout(6, 6));
+        panel.setBorder(BorderFactory.createEmptyBorder(6, 8, 8, 8));
 
-        JPanel filterPanel = new JPanel(new GridBagLayout());
+        // 1. Thanh công cụ Tìm kiếm & Quét mã hợp nhất
+        JPanel topBar = new JPanel(new GridBagLayout());
+        topBar.setBorder(BorderFactory.createTitledBorder("Tìm kiếm mờ (Fuzzy Search) & Quét mã Barcode / QR"));
         GridBagConstraints gbc = new GridBagConstraints();
-        gbc.insets = new Insets(4, 4, 4, 4);
+        gbc.insets = new Insets(2, 4, 2, 4);
         gbc.anchor = GridBagConstraints.WEST;
 
-        gbc.gridx = 0;
-        gbc.gridy = 0;
-        filterPanel.add(new JLabel("Từ khóa:"), gbc);
+        gbc.gridx = 0; gbc.gridy = 0;
+        topBar.add(new JLabel("Từ khóa:"), gbc);
 
-        gbc.gridx = 1;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.weightx = 1.0;
-        searchField.setToolTipText("Nhập tên sách, tác giả hoặc thể loại (hỗ trợ không dấu, sai chính tả nhẹ)");
-        filterPanel.add(searchField, gbc);
+        gbc.gridx = 1; gbc.weightx = 0.55; gbc.fill = GridBagConstraints.HORIZONTAL;
+        searchField.setToolTipText("Gõ tên sách, tác giả hoặc thể loại (hỗ trợ không dấu, sai chính tả nhẹ — tự lọc khi gõ)");
+        topBar.add(searchField, gbc);
 
-        gbc.gridx = 2;
-        gbc.fill = GridBagConstraints.NONE;
-        gbc.weightx = 0;
-        filterPanel.add(new JLabel("Thể loại:"), gbc);
+        gbc.gridx = 2; gbc.weightx = 0; gbc.fill = GridBagConstraints.NONE;
+        topBar.add(new JLabel("Thể loại:"), gbc);
 
         gbc.gridx = 3;
-        categoryCombo.setToolTipText("Lọc sách theo thể loại");
-        filterPanel.add(categoryCombo, gbc);
+        categoryCombo.setToolTipText("Lọc danh mục sách theo thể loại");
+        topBar.add(categoryCombo, gbc);
 
         gbc.gridx = 4;
         onlyAvailableCheck.setToolTipText("Chỉ hiển thị các đầu sách còn bản sao khả dụng trong kho");
-        filterPanel.add(onlyAvailableCheck, gbc);
+        topBar.add(onlyAvailableCheck, gbc);
 
         gbc.gridx = 5;
-        searchButton.setToolTipText("Tìm kiếm sách theo bộ lọc hiện tại");
-        filterPanel.add(searchButton, gbc);
+        searchButton.setToolTipText("Thực hiện tìm kiếm sách theo bộ lọc hiện tại");
+        topBar.add(searchButton, gbc);
 
-        gbc.gridx = 0;
-        gbc.gridy = 1;
-        gbc.fill = GridBagConstraints.NONE;
-        gbc.weightx = 0;
-        filterPanel.add(new JLabel("Quét mã:"), gbc);
+        gbc.gridx = 6;
+        topBar.add(new JLabel(" | Mã QR/BC:"), gbc);
 
-        gbc.gridx = 1;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.weightx = 1.0;
-        quickScanField.setToolTipText("Quét barcode từ máy quét USB hoặc nhập mã bản sao (VD: BK01-C02, BC-BK01-C02) rồi nhấn Enter");
-        filterPanel.add(quickScanField, gbc);
+        gbc.gridx = 7; gbc.weightx = 0.35; gbc.fill = GridBagConstraints.HORIZONTAL;
+        quickScanField.setToolTipText("Quét barcode từ máy quét USB hoặc gõ mã bản sao (VD: BK01-C02, BC-BK01-C02) rồi nhấn Enter");
+        topBar.add(quickScanField, gbc);
 
-        gbc.gridx = 2;
-        gbc.fill = GridBagConstraints.NONE;
-        gbc.weightx = 0;
+        gbc.gridx = 8; gbc.weightx = 0; gbc.fill = GridBagConstraints.NONE;
         quickScanButton.setToolTipText("Tra cứu nhanh bản sao theo mã barcode/QR và chọn dòng sách tương ứng");
-        filterPanel.add(quickScanButton, gbc);
+        topBar.add(quickScanButton, gbc);
 
+        gbc.gridx = 9;
+        loadQrFileButton.setToolTipText("Chọn tệp mã QR (.txt) đã lưu từ thư mục qr/ để tự động quét và chọn sách");
+        topBar.add(loadQrFileButton, gbc);
+
+        // 2. Cột trái: Bảng Danh mục sách (trên) + Bảng Gợi ý cho bạn (dưới)
         configureCatalogTable(booksTable);
+        configureCatalogTable(recommendationsTable);
 
         booksTable.getSelectionModel().addListSelectionListener(e -> {
-            if (!e.getValueIsAdjusting()) {
+            if (!e.getValueIsAdjusting() && !syncingTableSelection) {
+                if (booksTable.getSelectedRow() >= 0) {
+                    syncingTableSelection = true;
+                    try {
+                        recommendationsTable.clearSelection();
+                    } finally {
+                        syncingTableSelection = false;
+                    }
+                }
                 updateCatalogActionButtons();
             }
         });
 
-        JPanel bottomBar = new JPanel(new BorderLayout(12, 4));
-        ebookProgressBar.setStringPainted(true);
-        ebookProgressBar.setValue(0);
-        ebookProgressBar.setString("Sẵn sàng tải E-Book");
-        ebookProgressBar.setPreferredSize(new Dimension(280, 24));
-        ebookProgressBar.setVisible(false);
+        recommendationsTable.getSelectionModel().addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting() && !syncingTableSelection) {
+                int viewRow = recommendationsTable.getSelectedRow();
+                if (viewRow >= 0) {
+                    int modelRow = recommendationsTable.convertRowIndexToModel(viewRow);
+                    if (modelRow >= 0 && modelRow < currentRecommendations.size()) {
+                        Book recBook = currentRecommendations.get(modelRow);
+                        syncingTableSelection = true;
+                        try {
+                            selectBookRowQuietly(recBook.getId());
+                        } finally {
+                            syncingTableSelection = false;
+                        }
+                        updateCatalogActionButtons();
+                    }
+                }
+            }
+        });
 
-        JPanel actionPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
-        borrowButton.setToolTipText("Mượn cuốn sách đang chọn (tùy chọn 1-30 ngày)");
-        reserveButton.setToolTipText("Đặt trước sách khi đã hết bản sao khả dụng trong kho");
-        downloadEbookButton.setToolTipText("Tải file PDF sách điện tử của cuốn sách đang chọn");
+        JPanel catalogTablePanel = new JPanel(new BorderLayout(4, 4));
+        catalogTablePanel.setBorder(BorderFactory.createTitledBorder("Danh mục sách thư viện (Chọn 1 dòng để xem chi tiết & thao tác ở khung bên phải)"));
+        catalogTablePanel.add(new JScrollPane(booksTable), BorderLayout.CENTER);
 
-        borrowButton.setEnabled(false);
-        reserveButton.setEnabled(false);
-        downloadEbookButton.setEnabled(false);
+        JPanel recPanel = new JPanel(new BorderLayout(4, 4));
+        recPanel.setBorder(BorderFactory.createTitledBorder("Gợi ý cho bạn (Dựa trên các thể loại bạn tìm kiếm gần đây — Bấm chọn để mượn ngay)"));
+        JPanel recHeader = new JPanel(new BorderLayout());
+        recHeader.add(new JLabel("Tối đa 5 cuốn sách phù hợp nhất mà bạn chưa mượn:"), BorderLayout.WEST);
+        refreshRecommendationsButton.setToolTipText("Tải lại danh sách sách gợi ý cho bạn");
+        refreshRecommendationsButton.addActionListener(e -> loadRecommendations());
+        recHeader.add(refreshRecommendationsButton, BorderLayout.EAST);
+        recPanel.add(recHeader, BorderLayout.NORTH);
+        recPanel.add(new JScrollPane(recommendationsTable), BorderLayout.CENTER);
 
-        actionPanel.add(borrowButton);
-        actionPanel.add(reserveButton);
-        actionPanel.add(downloadEbookButton);
+        JSplitPane leftSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, catalogTablePanel, recPanel);
+        leftSplit.setContinuousLayout(true);
+        leftSplit.setResizeWeight(0.66);
+        leftSplit.setDividerLocation(275);
 
-        bottomBar.add(ebookProgressBar, BorderLayout.WEST);
-        bottomBar.add(actionPanel, BorderLayout.EAST);
+        // 3. Cột phải: Khung Chi tiết sách & Thao tác (Mượn / Đặt trước / Tải E-Book)
+        JPanel inspectorPanel = buildBookInspectorPanel();
 
+        JSplitPane mainSplit = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, leftSplit, inspectorPanel);
+        mainSplit.setContinuousLayout(true);
+        mainSplit.setResizeWeight(0.70);
+        mainSplit.setDividerLocation(605);
+
+        // Sự kiện tìm kiếm & quét mã
         searchButton.addActionListener(e -> {
             liveSearchTimer.stop();
             loadBooks(true);
@@ -306,6 +395,7 @@ public class StudentDashboard extends JFrame {
         });
         quickScanField.addActionListener(e -> onQuickScan());
         quickScanButton.addActionListener(e -> onQuickScan());
+        loadQrFileButton.addActionListener(e -> onLoadQrFromFile());
         onlyAvailableCheck.addActionListener(e -> loadBooks(true));
         categoryCombo.addActionListener(e -> {
             if (!updatingCategoryCombo) {
@@ -317,44 +407,133 @@ public class StudentDashboard extends JFrame {
         reserveButton.addActionListener(e -> onReserveSelectedBook());
         downloadEbookButton.addActionListener(e -> onDownloadSelectedEbook());
 
-        panel.add(filterPanel, BorderLayout.NORTH);
-        panel.add(new JScrollPane(booksTable), BorderLayout.CENTER);
-        panel.add(bottomBar, BorderLayout.SOUTH);
+        panel.add(topBar, BorderLayout.NORTH);
+        panel.add(mainSplit, BorderLayout.CENTER);
+        return panel;
+    }
+
+    private JPanel buildBookInspectorPanel() {
+        JPanel panel = new JPanel(new BorderLayout(6, 6));
+        panel.setBorder(BorderFactory.createTitledBorder("Chi tiết & Thao tác sách"));
+        panel.setPreferredSize(new Dimension(255, 400));
+
+        JPanel infoBox = new JPanel(new GridBagLayout());
+        infoBox.setBorder(BorderFactory.createEmptyBorder(6, 8, 6, 8));
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.gridx = 0;
+        gbc.weightx = 1.0;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        gbc.anchor = GridBagConstraints.NORTHWEST;
+        gbc.insets = new Insets(3, 2, 3, 2);
+
+        detailTitleLabel.setFont(detailTitleLabel.getFont().deriveFont(Font.BOLD, 13f));
+        gbc.gridy = 0; infoBox.add(detailTitleLabel, gbc);
+        gbc.gridy = 1; infoBox.add(detailIdIsbnLabel, gbc);
+        gbc.gridy = 2; infoBox.add(detailAuthorLabel, gbc);
+        gbc.gridy = 3; infoBox.add(detailCategoryYearLabel, gbc);
+        gbc.gridy = 4; infoBox.add(detailStockLabel, gbc);
+        gbc.gridy = 5; infoBox.add(detailEbookLabel, gbc);
+
+        gbc.gridy = 6;
+        gbc.insets = new Insets(10, 2, 4, 2);
+        infoBox.add(new JSeparator(), gbc);
+
+        // Cụm chọn số ngày mượn ngay trên khung thao tác
+        JPanel daysRow = new JPanel(new BorderLayout(6, 2));
+        daysRow.add(new JLabel("Số ngày mượn (1–30):"), BorderLayout.WEST);
+        borrowDaysSpinner.setToolTipText("Chọn số ngày muốn mượn sách (từ 1 đến 30 ngày, mặc định 14 ngày)");
+        daysRow.add(borrowDaysSpinner, BorderLayout.EAST);
+        gbc.gridy = 7;
+        gbc.insets = new Insets(4, 2, 6, 2);
+        infoBox.add(daysRow, gbc);
+
+        // Các nút thao tác xếp dọc toàn chiều rộng khung
+        borrowButton.setToolTipText("Mượn cuốn sách đang chọn theo số ngày đã thiết lập ở trên");
+        reserveButton.setToolTipText("Đặt trước sách (xếp hàng FIFO) khi sách đã hết bản sao khả dụng trong kho");
+        downloadEbookButton.setToolTipText("Tải file PDF sách điện tử của cuốn sách đang chọn về máy");
+
+        borrowButton.setEnabled(false);
+        reserveButton.setEnabled(false);
+        downloadEbookButton.setEnabled(false);
+
+        gbc.gridy = 8;
+        gbc.insets = new Insets(3, 2, 3, 2);
+        infoBox.add(borrowButton, gbc);
+
+        gbc.gridy = 9;
+        infoBox.add(reserveButton, gbc);
+
+        gbc.gridy = 10;
+        infoBox.add(downloadEbookButton, gbc);
+
+        ebookProgressBar.setStringPainted(true);
+        ebookProgressBar.setValue(0);
+        ebookProgressBar.setString("Sẵn sàng tải E-Book");
+        gbc.gridy = 11;
+        gbc.insets = new Insets(6, 2, 2, 2);
+        infoBox.add(ebookProgressBar, gbc);
+
+        // Đẩy toàn bộ nội dung lên đỉnh khung
+        gbc.gridy = 12;
+        gbc.weighty = 1.0;
+        infoBox.add(Box.createVerticalGlue(), gbc);
+
+        panel.add(infoBox, BorderLayout.CENTER);
         return panel;
     }
 
     private static void configureCatalogTable(JTable table) {
         table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        table.setRowHeight(24);
+        table.setRowHeight(23);
         table.getTableHeader().setReorderingAllowed(false);
-        table.getColumnModel().getColumn(0).setPreferredWidth(50);
-        table.getColumnModel().getColumn(1).setPreferredWidth(260);
-        table.getColumnModel().getColumn(2).setPreferredWidth(160);
-        table.getColumnModel().getColumn(3).setPreferredWidth(140);
-        table.getColumnModel().getColumn(4).setPreferredWidth(70);
-        table.getColumnModel().getColumn(5).setPreferredWidth(90);
+        table.getColumnModel().getColumn(0).setPreferredWidth(42);
+        table.getColumnModel().getColumn(1).setPreferredWidth(230);
+        table.getColumnModel().getColumn(2).setPreferredWidth(140);
+        table.getColumnModel().getColumn(3).setPreferredWidth(120);
+        table.getColumnModel().getColumn(4).setPreferredWidth(60);
+        table.getColumnModel().getColumn(5).setPreferredWidth(75);
     }
 
     public Book getSelectedBook() {
         int viewRow = booksTable.getSelectedRow();
-        if (viewRow < 0) {
-            return null;
+        if (viewRow >= 0) {
+            int modelRow = booksTable.convertRowIndexToModel(viewRow);
+            if (modelRow >= 0 && modelRow < currentBooks.size()) {
+                return currentBooks.get(modelRow);
+            }
         }
-        int modelRow = booksTable.convertRowIndexToModel(viewRow);
-        if (modelRow < 0 || modelRow >= currentBooks.size()) {
-            return null;
+        int recViewRow = recommendationsTable.getSelectedRow();
+        if (recViewRow >= 0) {
+            int recModelRow = recommendationsTable.convertRowIndexToModel(recViewRow);
+            if (recModelRow >= 0 && recModelRow < currentRecommendations.size()) {
+                return currentRecommendations.get(recModelRow);
+            }
         }
-        return currentBooks.get(modelRow);
+        return null;
     }
 
     private void updateCatalogActionButtons() {
         Book selected = getSelectedBook();
         if (selected == null) {
+            detailTitleLabel.setText("<html><b>Chưa chọn sách</b></html>");
+            detailIdIsbnLabel.setText("Mã sách: — | ISBN: —");
+            detailAuthorLabel.setText("Tác giả: —");
+            detailCategoryYearLabel.setText("Thể loại: — | Năm XB: —");
+            detailStockLabel.setText("Kho bản sao: —");
+            detailEbookLabel.setText("E-Book: —");
             borrowButton.setEnabled(false);
             reserveButton.setEnabled(false);
             downloadEbookButton.setEnabled(false);
             return;
         }
+        detailTitleLabel.setText("<html><b>" + selected.getTitle() + "</b></html>");
+        detailIdIsbnLabel.setText("Mã sách: #" + selected.getId() + " | ISBN: "
+                + (selected.getIsbn() != null ? selected.getIsbn() : "—"));
+        detailAuthorLabel.setText("Tác giả: " + selected.getAuthor());
+        detailCategoryYearLabel.setText("Thể loại: " + selected.getCategory() + " | Năm: " + selected.getPublishYear());
+        detailStockLabel.setText("Kho bản sao: Còn " + selected.getAvailableCopies() + " / Tổng " + selected.getTotalCopies());
+        detailEbookLabel.setText("E-Book: " + (selected.isHasEbook() ? "Có sẵn (PDF)" : "Không có"));
+
         borrowButton.setEnabled(true);
         reserveButton.setEnabled(selected.getAvailableCopies() <= 0);
         downloadEbookButton.setEnabled(selected.isHasEbook());
@@ -496,27 +675,69 @@ public class StudentDashboard extends JFrame {
         updateCatalogActionButtons();
     }
 
-    public boolean selectBookById(int bookId) {
+    private boolean selectBookRowQuietly(int bookId) {
         for (int i = 0; i < currentBooks.size(); i++) {
             if (currentBooks.get(i).getId() == bookId) {
                 booksTable.setRowSelectionInterval(i, i);
                 booksTable.scrollRectToVisible(booksTable.getCellRect(i, 0, true));
-                booksTable.requestFocusInWindow();
-                updateCatalogActionButtons();
                 return true;
             }
         }
         return false;
     }
 
+    public boolean selectBookById(int bookId) {
+        if (selectBookRowQuietly(bookId)) {
+            booksTable.requestFocusInWindow();
+            updateCatalogActionButtons();
+            return true;
+        }
+        return false;
+    }
+
+    private void onLoadQrFromFile() {
+        JFileChooser chooser = new JFileChooser(new File("qr").exists() ? new File("qr") : new File("."));
+        chooser.setDialogTitle("Chọn tệp mã QR (.txt) để quét");
+        chooser.setFileFilter(new FileNameExtensionFilter("Tệp mã QR (*.txt)", "txt"));
+        openModalDialogs++;
+        int res;
+        try {
+            res = chooser.showOpenDialog(this);
+        } finally {
+            openModalDialogs = Math.max(0, openModalDialogs - 1);
+            flushPendingRealtimeRefresh();
+        }
+        if (res != JFileChooser.APPROVE_OPTION || chooser.getSelectedFile() == null) {
+            return;
+        }
+        try {
+            String content = Files.readString(chooser.getSelectedFile().toPath(), StandardCharsets.UTF_8).trim();
+            if (!content.isEmpty()) {
+                quickScanField.setText(content);
+                onQuickScan();
+            }
+        } catch (Exception ex) {
+            showMessage("Không đọc được tệp QR: " + ex.getMessage(), "Lỗi đọc tệp", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
     private void onQuickScan() {
         if (client == null || !client.isConnected()) return;
-        String barcode = quickScanField.getText() == null ? "" : quickScanField.getText().trim();
-        if (barcode.isEmpty()) {
+        String rawInput = quickScanField.getText() == null ? "" : quickScanField.getText().trim();
+        if (rawInput.isEmpty()) {
             showMessage("Vui lòng quét hoặc nhập mã barcode / copyId (ví dụ: BK01-C02)",
                     "Chưa nhập mã", JOptionPane.WARNING_MESSAGE);
             return;
         }
+        // Hỗ trợ cả chuỗi full qrData "LIB|BK01-C02|BC-BK01-C02"
+        String barcode = rawInput;
+        if (rawInput.startsWith("LIB|")) {
+            String[] parts = rawInput.split("\\|");
+            if (parts.length >= 2 && !parts[1].isBlank()) {
+                barcode = parts[1].trim();
+            }
+        }
+        final String scanCode = barcode;
         quickScanButton.setEnabled(false);
 
         new SwingWorker<Response, Void>() {
@@ -525,7 +746,7 @@ public class StudentDashboard extends JFrame {
             @Override
             protected Response doInBackground() {
                 try {
-                    return client.send(CommandType.QUICK_SCAN, Map.of("barcode", barcode));
+                    return client.send(CommandType.QUICK_SCAN, Map.of("barcode", scanCode));
                 } catch (Exception ex) {
                     error = ex;
                     return null;
@@ -545,7 +766,6 @@ public class StudentDashboard extends JFrame {
                     if (resp.isOk() && resp.getData() instanceof BookCopy copy) {
                         quickScanField.setText("");
                         if (!selectBookById(copy.getBookId())) {
-                            // Nếu bộ lọc hiện tại đang ẩn sách này thì xóa bộ lọc và tải lại rồi chọn dòng
                             searchField.setText("");
                             updatingCategoryCombo = true;
                             try {
@@ -557,7 +777,7 @@ public class StudentDashboard extends JFrame {
                             loadBooksAndSelect(copy.getBookId());
                         }
                     } else {
-                        showMessage(resp.getMessage() != null ? resp.getMessage() : ("Không tìm thấy sách với mã: " + barcode),
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : ("Không tìm thấy sách với mã: " + scanCode),
                                 "Không tìm thấy mã", JOptionPane.WARNING_MESSAGE);
                     }
                 } catch (Exception ignored) {
@@ -604,7 +824,8 @@ public class StudentDashboard extends JFrame {
             return;
         }
 
-        JSpinner daysSpinner = new JSpinner(new SpinnerNumberModel(14, 1, 30, 1));
+        int defaultDays = (borrowDaysSpinner.getValue() instanceof Number n) ? n.intValue() : 14;
+        JSpinner daysSpinner = new JSpinner(new SpinnerNumberModel(Math.max(1, Math.min(30, defaultDays)), 1, 30, 1));
         JPanel promptPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
         promptPanel.add(new JLabel("Số ngày mượn (1 - 30 ngày) cho \"" + selected.getTitle() + "\":"));
         promptPanel.add(daysSpinner);
@@ -616,6 +837,7 @@ public class StudentDashboard extends JFrame {
 
         final int bookId = selected.getId();
         final int days = (Integer) daysSpinner.getValue();
+        borrowDaysSpinner.setValue(days);
         borrowButton.setEnabled(false);
 
         new SwingWorker<Response, Void>() {
@@ -647,9 +869,7 @@ public class StudentDashboard extends JFrame {
 
                     if (resp.isOk()) {
                         decrementBookAvailabilityInTable(bookId);
-                        loadBooks(false);
-                        loadMyBorrows();
-                        loadMyReservations();
+                        refreshAllTabs();
                         showMessage(resp.getMessage() != null ? resp.getMessage() : "Mượn sách thành công",
                                 "Mượn sách thành công", JOptionPane.INFORMATION_MESSAGE);
                     } else if (resp.getStatus() == ResponseStatus.OUT_OF_STOCK) {
@@ -732,8 +952,7 @@ public class StudentDashboard extends JFrame {
                         return;
                     }
                     if (resp.isOk()) {
-                        loadBooks(false);
-                        loadMyReservations();
+                        refreshAllTabs();
                         showMessage(resp.getMessage() != null ? resp.getMessage() : "Đặt trước sách thành công",
                                 "Đặt trước thành công", JOptionPane.INFORMATION_MESSAGE);
                     } else {
@@ -766,6 +985,7 @@ public class StudentDashboard extends JFrame {
             approve = chooser.showSaveDialog(this);
         } finally {
             openModalDialogs = Math.max(0, openModalDialogs - 1);
+            flushPendingRealtimeRefresh();
         }
         if (approve != JFileChooser.APPROVE_OPTION) {
             return;
@@ -777,7 +997,6 @@ public class StudentDashboard extends JFrame {
         final File targetFile = chosenFile;
         final int bookId = selected.getId();
         downloadEbookButton.setEnabled(false);
-        ebookProgressBar.setVisible(true);
         ebookProgressBar.setValue(0);
         ebookProgressBar.setString("Chuẩn bị tải E-Book...");
 
@@ -787,7 +1006,6 @@ public class StudentDashboard extends JFrame {
             @Override
             protected Response doInBackground() {
                 try {
-                    // Bước 1/3: Gửi yêu cầu
                     publish(new EbookProgressStep(33, "Bước 1/3: Đang gửi yêu cầu..."));
                     Thread.sleep(100);
 
@@ -796,11 +1014,9 @@ public class StudentDashboard extends JFrame {
                     Response resp = client.send(CommandType.DOWNLOAD_EBOOK, payload);
 
                     if (resp != null && resp.isOk() && resp.getData() instanceof byte[] bytes && bytes.length > 0) {
-                        // Bước 2/3: Nhận dữ liệu
                         publish(new EbookProgressStep(66, "Bước 2/3: Đang nhận dữ liệu..."));
                         Thread.sleep(100);
 
-                        // Bước 3/3: Ghi đĩa
                         publish(new EbookProgressStep(100, "Bước 3/3: Đang ghi đĩa..."));
                         if (targetFile.getParentFile() != null) {
                             Files.createDirectories(targetFile.getParentFile().toPath());
@@ -873,14 +1089,55 @@ public class StudentDashboard extends JFrame {
     private record EbookProgressStep(int percent, String label) {
     }
 
+    public void loadRecommendations() {
+        if (client == null || !client.isConnected()) return;
+
+        new SwingWorker<List<Book>, Void>() {
+            @Override
+            @SuppressWarnings("unchecked")
+            protected List<Book> doInBackground() {
+                try {
+                    Response resp = client.send(CommandType.GET_RECOMMENDATIONS);
+                    if (resp != null && resp.isOk() && resp.getData() instanceof List<?> rawList) {
+                        return (List<Book>) rawList;
+                    }
+                } catch (Exception ignored) {
+                }
+                return Collections.emptyList();
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    List<Book> recs = get();
+                    currentRecommendations.clear();
+                    recommendationsTableModel.setRowCount(0);
+                    for (Book b : recs) {
+                        currentRecommendations.add(b);
+                        recommendationsTableModel.addRow(new Object[]{
+                                b.getId(),
+                                b.getTitle(),
+                                b.getAuthor(),
+                                b.getCategory(),
+                                b.getPublishYear(),
+                                b.getAvailableCopies() + "/" + b.getTotalCopies()
+                        });
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }.execute();
+    }
+
     // =========================================================================
-    // TAB 2: SÁCH ĐANG MƯỢN (Task B4)
+    // TAB 2: HỒ SƠ MƯỢN TRẢ & ĐẶT TRƯỚC CÁ NHÂN (GỘP B4 TRÊN CÙNG 1 MÀN HÌNH)
     // =========================================================================
 
-    private JPanel buildBorrowsTab() {
+    private JPanel buildBorrowsAndReservationsTab() {
         JPanel panel = new JPanel(new BorderLayout(8, 8));
-        panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+        panel.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
 
+        // Nửa trên: Sách đang mượn
         borrowsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         borrowsTable.setRowHeight(24);
         borrowsTable.getTableHeader().setReorderingAllowed(false);
@@ -920,7 +1177,7 @@ public class StudentDashboard extends JFrame {
             }
         });
 
-        JPanel actionPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
+        JPanel borrowActionPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 2));
         returnBookButton.setToolTipText("Trả cuốn sách đang chọn về thư viện");
         renewBookButton.setToolTipText("Gia hạn thêm 7 ngày cho cuốn sách đang chọn (tối đa 2 lần)");
         refreshBorrowsButton.setToolTipText("Tải lại danh sách sách đang mượn");
@@ -932,12 +1189,78 @@ public class StudentDashboard extends JFrame {
         renewBookButton.addActionListener(e -> onRenewSelectedBorrow());
         refreshBorrowsButton.addActionListener(e -> loadMyBorrows());
 
-        actionPanel.add(refreshBorrowsButton);
-        actionPanel.add(renewBookButton);
-        actionPanel.add(returnBookButton);
+        borrowActionPanel.add(refreshBorrowsButton);
+        borrowActionPanel.add(renewBookButton);
+        borrowActionPanel.add(returnBookButton);
 
-        panel.add(new JScrollPane(borrowsTable), BorderLayout.CENTER);
-        panel.add(actionPanel, BorderLayout.SOUTH);
+        JPanel upperBorrowsPanel = new JPanel(new BorderLayout(4, 4));
+        upperBorrowsPanel.setBorder(BorderFactory.createTitledBorder("Sách đang mượn của tôi (Hạn mức tối đa 3 cuốn — Phiếu quá hạn OVERDUE tô nền đỏ chữ trắng)"));
+        upperBorrowsPanel.add(new JScrollPane(borrowsTable), BorderLayout.CENTER);
+        upperBorrowsPanel.add(borrowActionPanel, BorderLayout.SOUTH);
+
+        // Nửa dưới: Sách đặt trước
+        reservationsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        reservationsTable.setRowHeight(24);
+        reservationsTable.getTableHeader().setReorderingAllowed(false);
+
+        DefaultTableCellRenderer expiringRenderer = new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected,
+                                                           boolean hasFocus, int row, int column) {
+                Component c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+                int modelRow = table.convertRowIndexToModel(row);
+                boolean expiringSoon = false;
+                if (modelRow >= 0 && modelRow < currentReservations.size()) {
+                    ReservationRecord r = currentReservations.get(modelRow);
+                    expiringSoon = isHoldExpiringWithinSixHours(r);
+                }
+                if (expiringSoon) {
+                    c.setBackground(COLOR_EXPIRING_BG);
+                    c.setForeground(Color.BLACK);
+                } else if (isSelected) {
+                    c.setBackground(table.getSelectionBackground());
+                    c.setForeground(table.getSelectionForeground());
+                } else {
+                    c.setBackground(table.getBackground());
+                    c.setForeground(table.getForeground());
+                }
+                return c;
+            }
+        };
+
+        for (int i = 0; i < reservationsTable.getColumnCount(); i++) {
+            reservationsTable.getColumnModel().getColumn(i).setCellRenderer(expiringRenderer);
+        }
+
+        reservationsTable.getSelectionModel().addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting()) {
+                updateReservationActionButtons();
+            }
+        });
+
+        JPanel resActionPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 2));
+        cancelReservationButton.setToolTipText("Hủy phiếu đặt trước đang chọn");
+        refreshReservationsButton.setToolTipText("Tải lại danh sách sách đã đặt trước");
+
+        cancelReservationButton.setEnabled(false);
+
+        cancelReservationButton.addActionListener(e -> onCancelSelectedReservation());
+        refreshReservationsButton.addActionListener(e -> loadMyReservations());
+
+        resActionPanel.add(refreshReservationsButton);
+        resActionPanel.add(cancelReservationButton);
+
+        JPanel lowerReservationsPanel = new JPanel(new BorderLayout(4, 4));
+        lowerReservationsPanel.setBorder(BorderFactory.createTitledBorder("Sách đặt trước & Giữ chỗ 48h (Hàng đợi FIFO — Còn dưới 6 giờ nhận sách tô nền vàng)"));
+        lowerReservationsPanel.add(new JScrollPane(reservationsTable), BorderLayout.CENTER);
+        lowerReservationsPanel.add(resActionPanel, BorderLayout.SOUTH);
+
+        JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, upperBorrowsPanel, lowerReservationsPanel);
+        splitPane.setContinuousLayout(true);
+        splitPane.setResizeWeight(0.54);
+        splitPane.setDividerLocation(255);
+
+        panel.add(splitPane, BorderLayout.CENTER);
         return panel;
     }
 
@@ -987,6 +1310,7 @@ public class StudentDashboard extends JFrame {
                 try {
                     List<BorrowRecord> all = get();
                     populateBorrowsTable(all, prevBorrowId);
+                    updateHeaderSummary();
                 } catch (Exception ignored) {
                 }
             }
@@ -999,7 +1323,6 @@ public class StudentDashboard extends JFrame {
 
         int rowToSelect = -1;
         for (BorrowRecord r : allBorrows) {
-            // Chỉ hiển thị các sách đang mượn (BORROWING hoặc OVERDUE); sách đã trả sẽ biến mất khỏi Tab 2
             if (r.getStatus() == BorrowStatus.RETURNED) {
                 continue;
             }
@@ -1067,8 +1390,7 @@ public class StudentDashboard extends JFrame {
                         return;
                     }
                     if (resp.isOk()) {
-                        loadMyBorrows();
-                        loadBooks(false);
+                        refreshAllTabs();
                         showMessage(resp.getMessage() != null ? resp.getMessage() : "Trả sách thành công",
                                 "Trả sách thành công", JOptionPane.INFORMATION_MESSAGE);
                     } else {
@@ -1129,70 +1451,6 @@ public class StudentDashboard extends JFrame {
         }.execute();
     }
 
-    // =========================================================================
-    // TAB 3: SÁCH ĐẶT TRƯỚC (Task B4)
-    // =========================================================================
-
-    private JPanel buildReservationsTab() {
-        JPanel panel = new JPanel(new BorderLayout(8, 8));
-        panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
-
-        reservationsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        reservationsTable.setRowHeight(24);
-        reservationsTable.getTableHeader().setReorderingAllowed(false);
-
-        DefaultTableCellRenderer expiringRenderer = new DefaultTableCellRenderer() {
-            @Override
-            public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected,
-                                                           boolean hasFocus, int row, int column) {
-                Component c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
-                int modelRow = table.convertRowIndexToModel(row);
-                boolean expiringSoon = false;
-                if (modelRow >= 0 && modelRow < currentReservations.size()) {
-                    ReservationRecord r = currentReservations.get(modelRow);
-                    expiringSoon = isHoldExpiringWithinSixHours(r);
-                }
-                if (expiringSoon) {
-                    c.setBackground(COLOR_EXPIRING_BG);
-                    c.setForeground(Color.BLACK);
-                } else if (isSelected) {
-                    c.setBackground(table.getSelectionBackground());
-                    c.setForeground(table.getSelectionForeground());
-                } else {
-                    c.setBackground(table.getBackground());
-                    c.setForeground(table.getForeground());
-                }
-                return c;
-            }
-        };
-
-        for (int i = 0; i < reservationsTable.getColumnCount(); i++) {
-            reservationsTable.getColumnModel().getColumn(i).setCellRenderer(expiringRenderer);
-        }
-
-        reservationsTable.getSelectionModel().addListSelectionListener(e -> {
-            if (!e.getValueIsAdjusting()) {
-                updateReservationActionButtons();
-            }
-        });
-
-        JPanel actionPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
-        cancelReservationButton.setToolTipText("Hủy phiếu đặt trước đang chọn");
-        refreshReservationsButton.setToolTipText("Tải lại danh sách sách đã đặt trước");
-
-        cancelReservationButton.setEnabled(false);
-
-        cancelReservationButton.addActionListener(e -> onCancelSelectedReservation());
-        refreshReservationsButton.addActionListener(e -> loadMyReservations());
-
-        actionPanel.add(refreshReservationsButton);
-        actionPanel.add(cancelReservationButton);
-
-        panel.add(new JScrollPane(reservationsTable), BorderLayout.CENTER);
-        panel.add(actionPanel, BorderLayout.SOUTH);
-        return panel;
-    }
-
     private static boolean isHoldExpiringWithinSixHours(ReservationRecord r) {
         if (r == null || r.getStatus() != ReservationStatus.PENDING || r.getExpiryDate() == null) {
             return false;
@@ -1237,6 +1495,7 @@ public class StudentDashboard extends JFrame {
                 try {
                     List<ReservationRecord> all = get();
                     populateReservationsTable(all, prevResId);
+                    updateHeaderSummary();
                 } catch (Exception ignored) {
                 }
             }
@@ -1307,8 +1566,7 @@ public class StudentDashboard extends JFrame {
                         return;
                     }
                     if (resp.isOk()) {
-                        loadMyReservations();
-                        loadBooks(false);
+                        refreshAllTabs();
                         showMessage(resp.getMessage() != null ? resp.getMessage() : "Đã hủy đặt trước sách",
                                 "Hủy đặt trước thành công", JOptionPane.INFORMATION_MESSAGE);
                     } else {
@@ -1323,68 +1581,8 @@ public class StudentDashboard extends JFrame {
     }
 
     // =========================================================================
-    // TAB 4: GỢI Ý CHO BẠN & REALTIME LISTENER (Task B5)
+    // REALTIME LISTENER & MULTICAST ANNOUNCEMENT
     // =========================================================================
-
-    private JPanel buildRecommendationsTab() {
-        JPanel panel = new JPanel(new BorderLayout(8, 8));
-        panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
-
-        configureCatalogTable(recommendationsTable);
-
-        JPanel topPanel = new JPanel(new BorderLayout());
-        topPanel.add(new JLabel("Sách gợi ý dựa trên các thể loại bạn tìm kiếm gần đây:"), BorderLayout.WEST);
-
-        JPanel actionPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
-        refreshRecommendationsButton.setToolTipText("Tải lại danh sách sách gợi ý cho bạn");
-        refreshRecommendationsButton.addActionListener(e -> loadRecommendations());
-        actionPanel.add(refreshRecommendationsButton);
-
-        panel.add(topPanel, BorderLayout.NORTH);
-        panel.add(new JScrollPane(recommendationsTable), BorderLayout.CENTER);
-        panel.add(actionPanel, BorderLayout.SOUTH);
-        return panel;
-    }
-
-    public void loadRecommendations() {
-        if (client == null || !client.isConnected()) return;
-
-        new SwingWorker<List<Book>, Void>() {
-            @Override
-            @SuppressWarnings("unchecked")
-            protected List<Book> doInBackground() {
-                try {
-                    Response resp = client.send(CommandType.GET_RECOMMENDATIONS);
-                    if (resp != null && resp.isOk() && resp.getData() instanceof List<?> rawList) {
-                        return (List<Book>) rawList;
-                    }
-                } catch (Exception ignored) {
-                }
-                return Collections.emptyList();
-            }
-
-            @Override
-            protected void done() {
-                try {
-                    List<Book> recs = get();
-                    currentRecommendations.clear();
-                    recommendationsTableModel.setRowCount(0);
-                    for (Book b : recs) {
-                        currentRecommendations.add(b);
-                        recommendationsTableModel.addRow(new Object[]{
-                                b.getId(),
-                                b.getTitle(),
-                                b.getAuthor(),
-                                b.getCategory(),
-                                b.getPublishYear(),
-                                b.getAvailableCopies() + "/" + b.getTotalCopies()
-                        });
-                    }
-                } catch (Exception ignored) {
-                }
-            }
-        }.execute();
-    }
 
     private void onRealtimeEvent(RealtimeEvent event) {
         if (event == null || event.getType() == null) {
@@ -1399,6 +1597,11 @@ public class StudentDashboard extends JFrame {
             EventType type = event.getType();
             switch (type) {
                 case BOOKS_CHANGED, BORROW_CHANGED -> {
+                    if (event.getData() instanceof User u && u.getUsername().equalsIgnoreCase(currentUser.getUsername())) {
+                        currentUser.setBlocked(u.isBlocked());
+                        currentUser.setViolationCount(u.getViolationCount());
+                        updateHeaderSummary();
+                    }
                     if (!isAnyDialogOpen()) {
                         refreshAllTabs();
                     } else {
@@ -1417,6 +1620,8 @@ public class StudentDashboard extends JFrame {
                     showMessage(msg, "Thông báo đặt trước sách", JOptionPane.INFORMATION_MESSAGE);
                 }
                 case VIOLATION_BLOCKED -> {
+                    currentUser.setBlocked(true);
+                    updateHeaderSummary();
                     String detail = (event.getMessage() != null && !event.getMessage().isBlank())
                             ? ("Tài khoản bị khóa mượn\n" + event.getMessage())
                             : "Tài khoản bị khóa mượn";
