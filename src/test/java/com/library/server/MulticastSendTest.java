@@ -48,11 +48,6 @@ class MulticastSendTest {
                 MulticastMessage announcement = receive(receiver);
                 assertEquals("Thông báo thư viện", announcement.getTitle());
                 assertEquals("Đóng cửa sau 15 phút", announcement.getContent());
-
-                assertEquals(ResponseStatus.OK, student.send(CommandType.BORROW,
-                        Map.of("bookId", 1, "days", 14)).getStatus());
-                MulticastMessage eventMessage = receive(receiver);
-                assertEquals("BOOKS_CHANGED", eventMessage.getTitle());
             } finally {
                 server.stop();
                 receiver.leaveGroup(group);

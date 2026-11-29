@@ -171,7 +171,7 @@ public class LibraryServer implements EventPublisher, AutoCloseable {
     public void announce(String title, String content) throws IOException {
         MulticastMessage message = new MulticastMessage(title, content, System.currentTimeMillis(), "LibraryServer");
         multicastService.send(message);
-        publish(new RealtimeEvent(EventType.ANNOUNCEMENT, null, title + ": " + content, message));
+        publish(new RealtimeEvent(EventType.ANNOUNCEMENT, null, title + " — " + content, message));
     }
 
     @Override
@@ -187,13 +187,6 @@ public class LibraryServer implements EventPublisher, AutoCloseable {
             ClientHandler target = registry.getHandler(event.getTargetUsername());
             if (target != null) {
                 target.sendEvent(event);
-            }
-        }
-        if (event.getType() != EventType.ANNOUNCEMENT && event.getTargetUsername() == null) {
-            try {
-                multicastService.sendEvent(event);
-            } catch (IOException e) {
-                System.out.println("[A6] multicast event error: " + e.getMessage());
             }
         }
     }

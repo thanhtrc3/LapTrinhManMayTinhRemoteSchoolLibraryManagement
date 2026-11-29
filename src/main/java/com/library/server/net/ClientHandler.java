@@ -193,7 +193,11 @@ public class ClientHandler implements Runnable {
                 int bookId = requireInt(payload, "bookId");
                 boolean siteLocal = socket.getInetAddress().isSiteLocalAddress()
                         || socket.getInetAddress().isLoopbackAddress();
-                yield ok(siteLocal ? "E-Book bản đầy đủ" : "E-Book bản xem trước", service.getEbook(bookId, siteLocal));
+                byte[] bytes = service.getEbook(bookId, siteLocal);
+                if (bytes == null || bytes.length == 0) {
+                    throw new LibraryException(ResponseStatus.NOT_FOUND, "Không tìm thấy tệp E-Book cho sách ID: " + bookId);
+                }
+                yield ok(siteLocal ? "E-Book bản đầy đủ" : "E-Book bản xem trước", bytes);
             }
             case GET_AUDIT_LOGS -> {
                 requireLibrarian();
@@ -245,18 +249,26 @@ public class ClientHandler implements Runnable {
                 yield ok("Đã phát thông báo", null);
             }
             case GET_SERVER_STATS -> ok("Thống kê máy chủ", server.createStats());
-            case QUICK_SCAN -> ok("Kết quả quét mã", service.getCopyByBarcode(requireString(payload, "barcode")));
+            case QUICK_SCAN -> {
+                String barcode = requireString(payload, "barcode");
+                var copy = service.getCopyByBarcode(barcode);
+                if (copy == null) {
+                    throw new LibraryException(ResponseStatus.NOT_FOUND, "Không tìm thấy bản sao với mã: " + barcode);
+                }
+                yield ok("Kết quả quét mã", copy);
+            }
             case GET_USERS -> {
                 requireLibrarian();
                 yield ok("Danh sách người dùng", service.getUsers());
             }
             case ADD_USER -> {
                 requireLibrarian();
+                String email = optionalString(payload, "email");
                 yield ok("Đã thêm người dùng", service.addUser(
                         requireString(payload, "username"),
                         requireString(payload, "password"),
                         requireString(payload, "fullName"),
-                        requireString(payload, "email")));
+                        email != null ? email : ""));
             }
             case RESET_PASSWORD -> {
                 requireLibrarian();

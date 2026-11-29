@@ -1,7 +1,6 @@
 package com.library.server.net;
 
 import com.library.common.net.MulticastMessage;
-import com.library.common.net.RealtimeEvent;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -46,13 +45,6 @@ public class MulticastAnnouncementService implements AutoCloseable {
         }
         byte[] bytes = buffer.toByteArray();
         socket.send(new DatagramPacket(bytes, bytes.length, group, port));
-    }
-
-    public void sendEvent(RealtimeEvent event) throws IOException {
-        if (event == null || event.getType() == null) {
-            return;
-        }
-        announce(event.getType().name(), event.getMessage());
     }
 
     public int getTimeToLive() throws IOException {
