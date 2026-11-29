@@ -289,7 +289,7 @@ public class LibraryService {
 
             addAudit(AuditAction.BORROW, studentId, "Mượn sách '" + updatedBook.getTitle() + "', bản sao: " + auditCopyId);
             publishEvent(new RealtimeEvent(EventType.BOOKS_CHANGED, null, "Cập nhật số lượng sách", updatedBook));
-            publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, studentId, "Mượn sách thành công", record));
+            publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, null, "Mượn sách thành công", record));
 
             return record;
         } finally {
@@ -351,7 +351,7 @@ public class LibraryService {
 
         addAudit(AuditAction.RETURN, studentId != null ? studentId : record.getStudentId(), "Trả sách bản sao: " + record.getCopyId());
         publishEvent(new RealtimeEvent(EventType.BOOKS_CHANGED, null, "Cập nhật số lượng sách", updatedBook));
-        publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, record.getStudentId(), "Trả sách thành công", record));
+        publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, null, "Trả sách thành công", record));
 
         return record;
     }
@@ -402,7 +402,7 @@ public class LibraryService {
         }
 
         addAudit(AuditAction.RENEW, studentId, "Gia hạn thêm 7 ngày (lần " + record.getRenewCount() + ") cho phiếu mượn " + borrowRecordId);
-        publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, studentId, "Gia hạn mượn thành công", record));
+        publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, null, "Gia hạn mượn thành công", record));
 
         return record;
     }
@@ -460,6 +460,7 @@ public class LibraryService {
             }
 
             addAudit(AuditAction.RESERVE, studentId, "Đặt trước sách: " + bookTitle);
+            publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, null, "Đặt trước sách: " + bookTitle, record));
             return record;
         } finally {
             lock.unlock();
@@ -491,6 +492,7 @@ public class LibraryService {
         if (copyId != null) {
             assignReservedCopy(bookId, copyId);
         }
+        publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, null, "Đã hủy đặt trước", null));
     }
 
     public void assignReservedCopy(int bookId, String copyId) {
@@ -597,6 +599,9 @@ public class LibraryService {
         for (String copyId : expiredCopyIds) {
             assignReservedCopy(copyToBookId.get(copyId), copyId);
         }
+        if (!expiredCopyIds.isEmpty()) {
+            publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, null, "Phiếu đặt trước hết hạn giữ chỗ", null));
+        }
     }
 
     // ==========================================
@@ -605,7 +610,9 @@ public class LibraryService {
 
     public byte[] getEbook(int bookId, boolean siteLocal) {
         addAudit(AuditAction.EBOOK_DOWNLOAD, "Hệ thống", "Tải E-Book ID: " + bookId + " (siteLocal=" + siteLocal + ")");
-        return storage.getEbookBytes(bookId, siteLocal);
+        byte[] bytes = storage.getEbookBytes(bookId, siteLocal);
+        publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, null, "Tải E-Book ID: " + bookId, null));
+        return bytes;
     }
 
     public List<AuditLog> getAuditLogs() {
@@ -629,14 +636,15 @@ public class LibraryService {
         }
 
         addAudit(AuditAction.UNBLOCK, "admin", "Mở khóa tài khoản cho sinh viên: " + username);
+        publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, null, "Mở khóa tài khoản: " + username, user));
         return user;
     }
 
     public void checkOverdue() {
+        boolean changed = false;
         synchronized (globalLock) {
             List<BorrowRecord> borrows = storage.loadBorrows();
             LocalDate today = LocalDate.now();
-            boolean changed = false;
             for (BorrowRecord b : borrows) {
                 if (b.getStatus() == BorrowStatus.BORROWING && b.getDueDate().isBefore(today)) {
                     b.setStatus(BorrowStatus.OVERDUE);
@@ -646,6 +654,9 @@ public class LibraryService {
             if (changed) {
                 storage.saveBorrows(borrows);
             }
+        }
+        if (changed) {
+            publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, null, "Cập nhật phiếu mượn quá hạn", null));
         }
     }
 
@@ -895,6 +906,7 @@ public class LibraryService {
             User user = new User(username.trim(), password, fullName, role != null ? role : Role.STUDENT, email, 3, 0, false);
             users.add(user);
             storage.saveUsers(users);
+            publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, null, "Thêm tài khoản mới: " + user.getUsername(), user));
             return user;
         }
     }
@@ -903,14 +915,16 @@ public class LibraryService {
         if (username == null || newPassword == null || newPassword.isBlank()) {
             throw new LibraryException(ResponseStatus.ERROR, "Mật khẩu mới không được để trống");
         }
+        User user;
         synchronized (globalLock) {
             List<User> users = storage.loadUsers();
-            User user = users.stream().filter(u -> u.getUsername().equalsIgnoreCase(username.trim())).findFirst()
+            user = users.stream().filter(u -> u.getUsername().equalsIgnoreCase(username.trim())).findFirst()
                     .orElseThrow(() -> new LibraryException(ResponseStatus.NOT_FOUND, "Không tìm thấy tài khoản: " + username));
 
             user.setPassword(newPassword);
             storage.saveUsers(users);
-            return user;
         }
+        publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, null, "Đặt lại mật khẩu: " + user.getUsername(), user));
+        return user;
     }
 }

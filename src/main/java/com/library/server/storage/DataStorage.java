@@ -154,7 +154,17 @@ public class DataStorage {
             file = ebooksDir.resolve(bookId + ".pdf");
         }
         if (!Files.exists(file)) {
-            return new byte[0];
+            // Sách mới được Thủ thư thêm sau khi seed: tự sinh PDF mẫu để tải E-Book luôn hoạt động
+            byte[] generated = createSamplePdf(
+                    (siteLocal ? "Tài liệu đầy đủ E-Book ID: " : "Bản xem trước Preview E-Book ID: ") + bookId,
+                    siteLocal
+            );
+            try {
+                Files.createDirectories(ebooksDir);
+                Files.write(ebooksDir.resolve(fileName), generated);
+            } catch (IOException ignored) {
+            }
+            return generated;
         }
         try {
             return Files.readAllBytes(file);

@@ -13,15 +13,15 @@
 | **6.2** | Tắt server → `Kiểm tra kết nối` báo đỏ, không treo UI quá 3s | ĐẠT | Timeout 2s trên `SwingWorker`, nhãn báo đỏ `"Không kết nối được"` |
 | **6.3** | Thủ thư thêm sách `"Kỹ thuật lập trình"` 2 bản → bảng có `"Còn 2/2"`, copyId `BK06-C01`, `BK06-C02` | ĐẠT | Tab 1 `LibrarianDashboard` hiển thị đúng `Tổng = 2`, `Còn = 2` và 2 bản sao ở bảng phụ |
 | **6.4** | Gõ `ky thuat lap trinh` (không dấu, sai 1 ký tự) → vẫn ra sách trên | ĐẠT | `FuzzySearchUtil` chuẩn hóa NFD + Levenshtein khớp chính xác |
-| **6.5** | Chọn sách có E-Book → `Tải E-Book` từ localhost → file mở được (full). Qua Ngrok → chỉ preview | CÓ LỖI NHỎ | Xem chi tiết **BUG-6.5a** và **BUG-6.5b** bên dưới |
+| **6.5** | Chọn sách có E-Book → `Tải E-Book` từ localhost → file mở được (full). Qua Ngrok → chỉ preview | ĐẠT (Đã sửa B14) | Xem chi tiết **BUG-6.5a** và **BUG-6.5b** bên dưới |
 | **6.6** | `sv001` mượn 1 cuốn 14 ngày → `availableCopies` giảm 1, Tab2 của `sv001` có dòng mới, `sv002` thấy số lượng đổi ở Tab1 không cần bấm gì | ĐẠT | `RealtimeEvent(BOOKS_CHANGED)` tự đồng bộ bảng của `sv002` trong < 1s |
-| **6.7** | 2 client cùng bấm `Mượn` cuốn cuối cùng → đúng 1 người `OK`, người kia nhận `"Sách đã hết"` và nút `Đặt trước` được bật | CÓ LỖI NHỎ | Xem chi tiết **BUG-6.7** bên dưới |
-| **6.8** | Quét barcode `BK01-C02` vào ô quét → bảng tự chọn đúng dòng | CÓ LỖI NHỎ | Xem chi tiết **BUG-6.8** bên dưới |
+| **6.7** | 2 client cùng bấm `Mượn` cuốn cuối cùng → đúng 1 người `OK`, người kia nhận `"Sách đã hết"` và nút `Đặt trước` được bật | ĐẠT (Đã sửa B14) | Xem chi tiết **BUG-6.7** bên dưới |
+| **6.8** | Quét barcode `BK01-C02` vào ô quét → bảng tự chọn đúng dòng | ĐẠT (Đã sửa B14) | Xem chi tiết **BUG-6.8** bên dưới |
 | **6.9** | `sv001` gia hạn → hạn trả +7 ngày. Gia hạn lần 2 OK, lần 3 bị chặn | ĐẠT | Cột `"Gia hạn"` nhảy `1/2` → `2/2`; lần 3 hiện popup thông báo từ chối của server |
 | **6.10** | `sv002` đặt trước cuốn hết → `sv001` trả cuốn đó → `sv002` nhận popup `"được giữ chỗ, hạn 48h"`, bản sao `RESERVED` | ĐẠT | `RESERVATION_ALERT` bật popup trên màn hình `sv002` và cập nhật Tab 3 |
 | **6.11** | 10 client cùng mượn cuốn cuối (test tự động) → 1 thành công, 9 thất bại, server không chết | ĐẠT | Đã xác nhận qua `LibraryServiceConcurrencyTest` với `CountDownLatch` |
 | **6.12** | Thủ thư phát loa `"Thư viện đóng cửa sau 15 phút"` → cả 2 client sinh viên hiện popup | ĐẠT | Cả `sv001` và `sv002` nhận popup `"THÔNG BÁO THƯ VIỆN: ..."` và không bị trùng popup |
-| **6.13** | Tab4 `sv001` có sách gợi ý cùng thể loại với từ khoá vừa tìm | CÓ LỖI | Xem chi tiết **BUG-6.13** bên dưới |
+| **6.13** | Tab4 `sv001` có sách gợi ý cùng thể loại với từ khoá vừa tìm | ĐẠT (Đã sửa B14) | Xem chi tiết **BUG-6.13** bên dưới |
 | **6.14** | Đổi ngày hệ thống/tạo phiếu due hôm qua → chạy `checkOverdue()` → phiếu thành `OVERDUE`, dòng Tab2 tô đỏ | ĐẠT | Dòng quá hạn ở Tab 2 (`StudentDashboard` & `LibrarianDashboard`) tô nền đỏ chữ trắng |
 | **6.15** | Trả trễ 3 lần → `sv001` bị khóa, mượn bị chặn; thủ thư Tab3 thấy trong danh sách khóa, bấm `Mở khóa` → mượn lại được | ĐẠT | Sau mở khóa trạng thái về `"Bình thường"`, `violationCount = 0`, ghi Audit `UNBLOCK` |
 | **6.16** | Mở 50 client test → server vẫn phản hồi < 1s | ĐẠT | Thread pool xử lý ổn định |

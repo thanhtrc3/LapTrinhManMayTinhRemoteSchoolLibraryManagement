@@ -12,6 +12,8 @@ import com.library.common.net.Response;
 import com.library.common.net.ResponseStatus;
 
 import javax.swing.*;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import java.awt.*;
@@ -85,8 +87,10 @@ public class StudentDashboard extends JFrame {
     private final JTable recommendationsTable;
     private final JButton refreshRecommendationsButton;
     private final List<Book> currentRecommendations = new ArrayList<>();
+    private final javax.swing.Timer liveSearchTimer;
 
     private int openModalDialogs;
+    private boolean pendingRealtimeRefresh;
 
     public StudentDashboard(LibraryClient client, User currentUser) {
         super("Thư viện Trường học - Sinh viên: " + currentUser.getFullName() + " (" + currentUser.getUsername() + ")");
@@ -129,6 +133,8 @@ public class StudentDashboard extends JFrame {
         this.recommendationsTableModel = createNonEditableModel("ID", "Tựa", "Tác giả", "Thể loại", "Năm", "Còn/Tổng");
         this.recommendationsTable = new JTable(recommendationsTableModel);
         this.refreshRecommendationsButton = new JButton("Làm mới");
+        this.liveSearchTimer = new javax.swing.Timer(250, e -> loadBooks(true));
+        this.liveSearchTimer.setRepeats(false);
 
         initFrame();
 
@@ -175,6 +181,7 @@ public class StudentDashboard extends JFrame {
         addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosed(WindowEvent e) {
+                liveSearchTimer.stop();
                 multicastListener.stop();
                 if (StudentDashboard.this.client != null) {
                     StudentDashboard.this.client.removeListener(realtimeListener);
@@ -273,8 +280,30 @@ public class StudentDashboard extends JFrame {
         bottomBar.add(ebookProgressBar, BorderLayout.WEST);
         bottomBar.add(actionPanel, BorderLayout.EAST);
 
-        searchButton.addActionListener(e -> loadBooks(true));
-        searchField.addActionListener(e -> loadBooks(true));
+        searchButton.addActionListener(e -> {
+            liveSearchTimer.stop();
+            loadBooks(true);
+        });
+        searchField.addActionListener(e -> {
+            liveSearchTimer.stop();
+            loadBooks(true);
+        });
+        searchField.getDocument().addDocumentListener(new DocumentListener() {
+            @Override
+            public void insertUpdate(DocumentEvent e) {
+                liveSearchTimer.restart();
+            }
+
+            @Override
+            public void removeUpdate(DocumentEvent e) {
+                liveSearchTimer.restart();
+            }
+
+            @Override
+            public void changedUpdate(DocumentEvent e) {
+                liveSearchTimer.restart();
+            }
+        });
         quickScanField.addActionListener(e -> onQuickScan());
         quickScanButton.addActionListener(e -> onQuickScan());
         onlyAvailableCheck.addActionListener(e -> loadBooks(true));
@@ -356,18 +385,26 @@ public class StudentDashboard extends JFrame {
                     payload.put("onlyAvailable", onlyAvailable);
 
                     Response response = client.send(CommandType.GET_BOOKS, payload);
+                    List<Book> resultBooks = Collections.emptyList();
+                    if (response != null && response.isOk() && response.getData() instanceof List<?> rawList) {
+                        resultBooks = (List<Book>) rawList;
+                    }
                     if (recordUserSearch && (!keyword.isEmpty() || !ALL_CATEGORIES.equalsIgnoreCase(selectedCategory))) {
+                        String effectiveCat = ALL_CATEGORIES.equalsIgnoreCase(selectedCategory) ? "" : selectedCategory;
+                        if (effectiveCat.isEmpty() && !resultBooks.isEmpty() && resultBooks.get(0).getCategory() != null) {
+                            effectiveCat = resultBooks.get(0).getCategory();
+                        }
                         Map<String, Object> searchRecord = new HashMap<>();
                         searchRecord.put("keyword", keyword);
-                        searchRecord.put("category", ALL_CATEGORIES.equalsIgnoreCase(selectedCategory) ? "" : selectedCategory);
+                        searchRecord.put("category", effectiveCat);
                         try {
                             client.send(CommandType.RECORD_SEARCH, searchRecord);
                         } catch (Exception ignored) {
                         }
                     }
 
-                    if (response != null && response.isOk() && response.getData() instanceof List<?> rawList) {
-                        return (List<Book>) rawList;
+                    if (response != null && response.isOk()) {
+                        return resultBooks;
                     }
                     errorMessage = (response != null && response.getMessage() != null)
                             ? response.getMessage()
@@ -464,6 +501,7 @@ public class StudentDashboard extends JFrame {
             if (currentBooks.get(i).getId() == bookId) {
                 booksTable.setRowSelectionInterval(i, i);
                 booksTable.scrollRectToVisible(booksTable.getCellRect(i, 0, true));
+                booksTable.requestFocusInWindow();
                 updateCatalogActionButtons();
                 return true;
             }
@@ -553,6 +591,7 @@ public class StudentDashboard extends JFrame {
                     List<Book> books = get();
                     refreshCategories(books, ALL_CATEGORIES);
                     populateBooksTable(books, targetBookId);
+                    selectBookById(targetBookId);
                 } catch (Exception ignored) {
                 }
             }
@@ -614,7 +653,11 @@ public class StudentDashboard extends JFrame {
                         showMessage(resp.getMessage() != null ? resp.getMessage() : "Mượn sách thành công",
                                 "Mượn sách thành công", JOptionPane.INFORMATION_MESSAGE);
                     } else if (resp.getStatus() == ResponseStatus.OUT_OF_STOCK) {
+                        if (onlyAvailableCheck.isSelected()) {
+                            onlyAvailableCheck.setSelected(false);
+                        }
                         markBookOutOfStockInTable(bookId);
+                        selectBookById(bookId);
                         reserveButton.setEnabled(true);
                         reserveButton.requestFocusInWindow();
                         showMessage((resp.getMessage() != null ? resp.getMessage() : "Sách đã hết bản sao khả dụng.")
@@ -727,7 +770,11 @@ public class StudentDashboard extends JFrame {
         if (approve != JFileChooser.APPROVE_OPTION) {
             return;
         }
-        final File targetFile = chooser.getSelectedFile();
+        File chosenFile = chooser.getSelectedFile();
+        if (chosenFile != null && !chosenFile.getName().toLowerCase(Locale.ROOT).endsWith(".pdf")) {
+            chosenFile = new File(chosenFile.getParentFile(), chosenFile.getName() + ".pdf");
+        }
+        final File targetFile = chosenFile;
         final int bookId = selected.getId();
         downloadEbookButton.setEnabled(false);
         ebookProgressBar.setVisible(true);
@@ -742,17 +789,17 @@ public class StudentDashboard extends JFrame {
                 try {
                     // Bước 1/3: Gửi yêu cầu
                     publish(new EbookProgressStep(33, "Bước 1/3: Đang gửi yêu cầu..."));
-                    Thread.sleep(120);
+                    Thread.sleep(100);
 
                     Map<String, Object> payload = new HashMap<>();
                     payload.put("bookId", bookId);
                     Response resp = client.send(CommandType.DOWNLOAD_EBOOK, payload);
 
-                    // Bước 2/3: Nhận dữ liệu
-                    publish(new EbookProgressStep(66, "Bước 2/3: Đang nhận dữ liệu..."));
-                    Thread.sleep(120);
-
                     if (resp != null && resp.isOk() && resp.getData() instanceof byte[] bytes && bytes.length > 0) {
+                        // Bước 2/3: Nhận dữ liệu
+                        publish(new EbookProgressStep(66, "Bước 2/3: Đang nhận dữ liệu..."));
+                        Thread.sleep(100);
+
                         // Bước 3/3: Ghi đĩa
                         publish(new EbookProgressStep(100, "Bước 3/3: Đang ghi đĩa..."));
                         if (targetFile.getParentFile() != null) {
@@ -1353,22 +1400,21 @@ public class StudentDashboard extends JFrame {
             switch (type) {
                 case BOOKS_CHANGED, BORROW_CHANGED -> {
                     if (!isAnyDialogOpen()) {
-                        refreshActiveTab();
+                        refreshAllTabs();
+                    } else {
+                        pendingRealtimeRefresh = true;
                     }
                 }
                 case RESERVATION_ALERT, HOLD_EXPIRING -> {
                     if (!isAnyDialogOpen()) {
-                        loadMyReservations();
-                        loadBooks(false);
+                        refreshAllTabs();
+                    } else {
+                        pendingRealtimeRefresh = true;
                     }
                     String msg = (event.getMessage() != null && !event.getMessage().isBlank())
                             ? event.getMessage()
                             : "Sách đặt trước của bạn có cập nhật mới!";
                     showMessage(msg, "Thông báo đặt trước sách", JOptionPane.INFORMATION_MESSAGE);
-                    if (!isAnyDialogOpen()) {
-                        loadMyReservations();
-                        loadBooks(false);
-                    }
                 }
                 case VIOLATION_BLOCKED -> {
                     String detail = (event.getMessage() != null && !event.getMessage().isBlank())
@@ -1411,13 +1457,20 @@ public class StudentDashboard extends JFrame {
     }
 
     public void refreshActiveTab() {
-        int idx = tabbedPane.getSelectedIndex();
-        switch (idx) {
-            case 0 -> loadBooks(false);
-            case 1 -> loadMyBorrows();
-            case 2 -> loadMyReservations();
-            case 3 -> loadRecommendations();
-            default -> loadBooks(false);
+        refreshAllTabs();
+    }
+
+    public void refreshAllTabs() {
+        loadBooks(false);
+        loadMyBorrows();
+        loadMyReservations();
+        loadRecommendations();
+    }
+
+    private void flushPendingRealtimeRefresh() {
+        if (pendingRealtimeRefresh && !isAnyDialogOpen()) {
+            pendingRealtimeRefresh = false;
+            refreshAllTabs();
         }
     }
 
@@ -1439,6 +1492,7 @@ public class StudentDashboard extends JFrame {
             JOptionPane.showMessageDialog(this, message, title, messageType);
         } finally {
             openModalDialogs = Math.max(0, openModalDialogs - 1);
+            flushPendingRealtimeRefresh();
         }
     }
 
@@ -1448,6 +1502,7 @@ public class StudentDashboard extends JFrame {
             return JOptionPane.showConfirmDialog(this, message, title, optionType, JOptionPane.QUESTION_MESSAGE);
         } finally {
             openModalDialogs = Math.max(0, openModalDialogs - 1);
+            flushPendingRealtimeRefresh();
         }
     }
 

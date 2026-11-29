@@ -88,6 +88,7 @@ public class LibrarianDashboard extends JFrame {
     private volatile long lastSentAnnouncementAtMs;
 
     private int openModalDialogs;
+    private boolean pendingRealtimeRefresh;
 
     public LibrarianDashboard(LibraryClient client, User currentUser) {
         super("Thư viện Trường học - Thủ thư: " + currentUser.getFullName() + " (" + currentUser.getUsername() + ")");
@@ -137,7 +138,7 @@ public class LibrarianDashboard extends JFrame {
         this.onlineClientsTableModel = createNonEditableModel("STT", "Địa chỉ Client (IP:port)");
         this.onlineClientsTable = new JTable(onlineClientsTableModel);
         this.refreshStatsButton = new JButton("Làm mới");
-        this.statsRefreshTimer = new javax.swing.Timer(5000, e -> {
+        this.statsRefreshTimer = new javax.swing.Timer(2000, e -> {
             if (!isAnyDialogOpen() && isDisplayable()) {
                 loadServerStats();
             }
@@ -208,25 +209,37 @@ public class LibrarianDashboard extends JFrame {
                             : "THÔNG BÁO THƯ VIỆN";
                     showMessage(msg, "Thông báo toàn trường", JOptionPane.INFORMATION_MESSAGE);
                 }
+                if (!isAnyDialogOpen()) {
+                    loadUsersAndAudits();
+                    loadServerStats();
+                } else {
+                    pendingRealtimeRefresh = true;
+                }
                 return;
             }
-            if (isAnyDialogOpen()) return;
-            if (type == EventType.BOOKS_CHANGED || type == EventType.BORROW_CHANGED || type == EventType.VIOLATION_BLOCKED) {
-                refreshActiveTab();
+            if (isAnyDialogOpen()) {
+                pendingRealtimeRefresh = true;
+                return;
             }
+            refreshAllTabs();
         });
     }
 
     public void refreshActiveTab() {
-        int idx = tabbedPane.getSelectedIndex();
-        if (idx == 0) {
-            loadBooks();
-        } else if (idx == 1) {
-            loadAllBorrows();
-        } else if (idx == 2) {
-            loadUsersAndAudits();
-        } else if (idx == 3) {
-            loadServerStats();
+        refreshAllTabs();
+    }
+
+    public void refreshAllTabs() {
+        loadBooks();
+        loadAllBorrows();
+        loadUsersAndAudits();
+        loadServerStats();
+    }
+
+    private void flushPendingRealtimeRefresh() {
+        if (pendingRealtimeRefresh && !isAnyDialogOpen()) {
+            pendingRealtimeRefresh = false;
+            refreshAllTabs();
         }
     }
 
@@ -470,6 +483,7 @@ public class LibrarianDashboard extends JFrame {
             dialog.setVisible(true);
         } finally {
             openModalDialogs = Math.max(0, openModalDialogs - 1);
+            flushPendingRealtimeRefresh();
         }
         if (!dialog.isConfirmed()) return;
 
@@ -532,6 +546,7 @@ public class LibrarianDashboard extends JFrame {
             dialog.setVisible(true);
         } finally {
             openModalDialogs = Math.max(0, openModalDialogs - 1);
+            flushPendingRealtimeRefresh();
         }
         if (!dialog.isConfirmed()) return;
 
@@ -721,6 +736,7 @@ public class LibrarianDashboard extends JFrame {
             new QRCodeDialog(this, copy).setVisible(true);
         } finally {
             openModalDialogs = Math.max(0, openModalDialogs - 1);
+            flushPendingRealtimeRefresh();
         }
     }
 
@@ -1525,6 +1541,7 @@ public class LibrarianDashboard extends JFrame {
             JOptionPane.showMessageDialog(this, message, title, messageType);
         } finally {
             openModalDialogs = Math.max(0, openModalDialogs - 1);
+            flushPendingRealtimeRefresh();
         }
     }
 
@@ -1534,6 +1551,7 @@ public class LibrarianDashboard extends JFrame {
             return JOptionPane.showConfirmDialog(this, message, title, optionType, JOptionPane.QUESTION_MESSAGE);
         } finally {
             openModalDialogs = Math.max(0, openModalDialogs - 1);
+            flushPendingRealtimeRefresh();
         }
     }
 
