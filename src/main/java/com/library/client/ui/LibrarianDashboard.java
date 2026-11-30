@@ -55,6 +55,7 @@ public class LibrarianDashboard extends JFrame {
     // Header tổng quan toàn trường
     private final JLabel executiveSummaryLabel;
     private final JButton refreshAllButton;
+    private final JButton logoutButton;
 
     // Tab 1: Quản lý sách, Bản sao & Xem trực tiếp Mã QR
     private final JTextField bookQuickFilterField;
@@ -142,6 +143,7 @@ public class LibrarianDashboard extends JFrame {
         // Header
         this.executiveSummaryLabel = new JLabel();
         this.refreshAllButton = new JButton("Làm mới toàn bộ");
+        this.logoutButton = new JButton("Đăng xuất");
 
         // Tab 1
         this.bookQuickFilterField = new JTextField(16);
@@ -247,10 +249,16 @@ public class LibrarianDashboard extends JFrame {
         adminTitle.setFont(adminTitle.getFont().deriveFont(Font.BOLD, 12.5f));
         refreshAllButton.setToolTipText("Đồng bộ lại toàn bộ dữ liệu kho sách, mượn trả, tài khoản, nhật ký và thống kê Server");
         refreshAllButton.addActionListener(e -> refreshAllTabs());
+        logoutButton.setToolTipText("Đăng xuất khỏi tài khoản Thủ thư và quay về màn hình đăng nhập");
+        logoutButton.addActionListener(e -> onLogout());
+
+        JPanel headerActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        headerActions.add(refreshAllButton);
+        headerActions.add(logoutButton);
 
         headerBar.add(adminTitle, BorderLayout.WEST);
         headerBar.add(executiveSummaryLabel, BorderLayout.CENTER);
-        headerBar.add(refreshAllButton, BorderLayout.EAST);
+        headerBar.add(headerActions, BorderLayout.EAST);
 
         tabbedPane.addTab("1. Kho sách, Bản sao & Mã QR", buildBooksManagementTab());
         tabbedPane.addTab("2. Lưu thông: Mượn trả & Đặt trước", buildBorrowsManagementTab());
@@ -300,6 +308,35 @@ public class LibrarianDashboard extends JFrame {
                 "   |   Đầu sách: %d   ·   Đang mượn: %d (Quá hạn: %d)   ·   SV bị khóa: %d   ·   Online: %d · Ping: %d ms · Đã gửi: %d KB",
                 totalBooks, activeBorrows, overdueBorrows, blockedUsers, online, ping, sentKb
         ));
+    }
+
+    private void onLogout() {
+        logoutButton.setEnabled(false);
+        statsRefreshTimer.stop();
+
+        new SwingWorker<Void, Void>() {
+            @Override
+            protected Void doInBackground() {
+                if (client != null) {
+                    try {
+                        client.removeListener(realtimeListener);
+                        if (client.isConnected()) {
+                            client.send(CommandType.LOGOUT);
+                        }
+                    } catch (Exception ignored) {
+                    } finally {
+                        client.close();
+                    }
+                }
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                dispose();
+                new LoginFrame().setVisible(true);
+            }
+        }.execute();
     }
 
     private void onRealtimeEvent(RealtimeEvent event) {

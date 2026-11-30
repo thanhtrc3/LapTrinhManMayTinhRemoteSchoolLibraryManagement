@@ -83,8 +83,31 @@ public class SettingsDialog extends JDialog {
     }
 
     private void onSave() {
+        String rawPort = portField.getText() == null ? "" : portField.getText().trim();
+        if (!rawPort.isEmpty()) {
+            try {
+                int p = Integer.parseInt(rawPort);
+                if (p < 1 || p > 65535) {
+                    JOptionPane.showMessageDialog(
+                            this,
+                            "Port không hợp lệ! Vui lòng nhập số nguyên từ 1 đến 65535 (hoặc để trống để dùng mặc định 8888).",
+                            "Port không hợp lệ",
+                            JOptionPane.WARNING_MESSAGE
+                    );
+                    return;
+                }
+            } catch (NumberFormatException ex) {
+                JOptionPane.showMessageDialog(
+                        this,
+                        "Port không hợp lệ! Vui lòng chỉ nhập chữ số từ 1 đến 65535 (hoặc để trống để dùng mặc định 8888).",
+                        "Port không hợp lệ",
+                        JOptionPane.WARNING_MESSAGE
+                );
+                return;
+            }
+        }
         try {
-            config.save(hostField.getText(), portField.getText());
+            config.save(hostField.getText(), rawPort);
             saved = true;
             dispose();
         } catch (IOException ex) {

@@ -165,16 +165,19 @@ public class LibraryService {
         List<Book> recommended = new ArrayList<>();
 
         if (!topCategories.isEmpty()) {
-            for (Book b : allBooks) {
-                if (!borrowedBookIds.contains(b.getId()) && topCategories.contains(b.getCategory())) {
-                    recommended.add(b);
-                    if (recommended.size() >= 5) break;
+            for (String cat : topCategories) {
+                for (Book b : allBooks) {
+                    if (!borrowedBookIds.contains(b.getId()) && cat.equalsIgnoreCase(b.getCategory()) && !recommended.contains(b)) {
+                        recommended.add(b);
+                        if (recommended.size() >= 5) break;
+                    }
                 }
+                if (recommended.size() >= 5) break;
             }
         }
 
-        // Bổ sung thêm sách nếu chưa đủ 5
-        if (recommended.size() < 5) {
+        // Chỉ bổ sung sách mặc định khi sinh viên chưa có lịch sử tìm kiếm khớp thể loại nào
+        if (recommended.isEmpty()) {
             for (Book b : allBooks) {
                 if (!borrowedBookIds.contains(b.getId()) && !recommended.contains(b)) {
                     recommended.add(b);
@@ -256,6 +259,16 @@ public class LibraryService {
 
                 if (targetCopy == null) {
                     throw new LibraryException(ResponseStatus.OUT_OF_STOCK, "Sách đã hết bản sao khả dụng");
+                }
+
+                // Chặn sinh viên mượn trùng nhiều bản sao của cùng một đầu sách đang mượn
+                boolean alreadyBorrowingSameBook = borrows.stream()
+                        .anyMatch(b -> b.getStudentId().equalsIgnoreCase(studentId)
+                                && b.getBookId() == bookId
+                                && (b.getStatus() == BorrowStatus.BORROWING || b.getStatus() == BorrowStatus.OVERDUE));
+                if (alreadyBorrowingSameBook) {
+                    throw new LibraryException(ResponseStatus.ERROR,
+                            "Bạn đang mượn một bản sao của đầu sách này rồi, không thể mượn trùng đầu sách");
                 }
 
                 // Cập nhật trạng thái bản sao
