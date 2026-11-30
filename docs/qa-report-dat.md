@@ -388,7 +388,7 @@ Log: `%TEMP%\opencode\qa-run-client.log`. `target/classes/com/library/client/` c
 | Host trống vẫn hiện "Kết nối OK" | `QaUiProbe.java` reflect `LoginFrame.onPingTest`, set host `"   "`, đọc `statusLabel`; `QaLiveProbe.java` gọi `LibraryClient.testConnection` | §2.4: để trống → `127.0.0.1:8888` | `RESOLVE_HOST_BLANK=127.0.0.1`; `UI_HOST_BLANK=Kết nối OK`; `PING_BLANK_HOST=true` | **PASS** | `ClientConfig.java:34-39`; `LoginFrame.java:187-193,212-245`; `LibraryClient.java:216-239` | **Hành vi thiết kế, không phải lỗi.** Server demo đang chạy ở 8888 nên OK là đúng. |
 | Port `abc` / `99999` vẫn OK | Cùng 2 probe, set portField = `abc` rồi `99999` | §2.4: giá trị không hợp lệ → fallback 8888 | `RESOLVE_PORT_ABC=8888`, `RESOLVE_PORT_99999=8888`; `UI_PORT_ABC=Kết nối OK`, `UI_PORT_99999=Kết nối OK`; ping cả hai true | **PASS** | `ClientConfig.java:41-53`; test cũ `ClientConnectTest.testClientConfigDefaultsAndSaveLoad:79` | **Thiết kế, không phải lỗi.** Nếu muốn báo lỗi nhập sai thay vì fallback, phải đổi spec/UX; hiện đúng spec. |
 | Thiếu validation email khi thêm SV | `AdvancedQaVerificationTest.malformedEmailIsStoredAsIs:284` gọi `addUser` với `"not-an-email"` | §3 chỉ liệt kê field `email`; không có rule định dạng/duplicate | User được tạo, email lưu nguyên vẹn | **PASS theo spec / SKIP như lỗi** | `LibraryService.java:891-912`; `LibrarianDashboard.java:1706-1715` | **Không vi phạm đặc tả**, nhưng là enhancement hợp lý: validate regex + uniqueness ở service và báo ngay trên dialog. Không sửa trong QA này. |
-| Mượn nhiều bản cùng đầu sách | `AdvancedQaVerificationTest.sameTitleCanBeBorrowedUpToQuota:292` | §4.3 chỉ chặn quá hạn, blocked, quota 3; không cấm trùng tựa | 3 phiếu cùng `bookId=1`, 3 `copyId` khác nhau; phiếu thứ 4 `QUOTA_EXCEEDED` | **PASS** | `LibraryService.java:218-259`; `SPECIFICATION.md:128-132` | **Hành vi thiết kế.** Nếu muốn mỗi SV chỉ 1 bản/đầu sách thì đó là đổi nghiệp vụ, cần cập nhật spec trước. |
+| Mượn nhiều bản cùng đầu sách | `AdvancedQaVerificationTest.sameTitleCannotBeBorrowedTwiceAndThreeDifferentTitlesAreAllowed:292` (test đã cập nhật theo nghiệp vụ mới, xem Phần 3) | Mỗi SV chỉ được mượn 1 bản/đầu sách: request trùng trả `ERROR` và không làm đổi số bản; vẫn mượn tối đa 3 đầu sách khác nhau | Mượn lại sách 1 bị `ERROR`, danh sách `copyId`, số bản `AVAILABLE` và `availableCopies` giữ nguyên; mượn sách 2, 3 thành công; sách 4 `QUOTA_EXCEEDED` | **PASS** (test cập nhật) | `LibraryService.java:264-272`; test cập nhật tại dòng 292 | Kết luận "hành vi thiết kế" ở Phần 2 đã bị thay thế bởi nghiệp vụ mới sau merge `origin/main`; không sửa production code. |
 | Gợi ý sách không đổi rõ ràng | `AdvancedQaVerificationTest.recommendationsChangeAfterSearchHistory:306`: before/after 3 lần search thể loại "Cấu trúc dữ liệu" | §4.2: gợi ý theo lịch sử tìm kiếm gần đây | Item đầu thay từ `id=1` sang `id=2` sau khi search | **PASS** | `LibraryService.java:135-187`; `StudentDashboard.java:611`, `:1088-1124` | **Không phải lỗi thuật toán.** Dữ liệu seed 5 sách/5 thể loại nên phần filler dễ gây cảm giác "không đổi". Đề xuất UX: thêm nhãn "vì bạn tìm ...". |
 | Audit E-Book ghi "Hệ thống" | `AdvancedQaVerificationTest.ebookDownloadAuditActorIsSystem:318` đọc `AuditLog` sau `getEbook(1,true)` | §3 đặt tên field `actorUsername`; §4.7 chỉ nói "ghi nhận hành động" | actor = `"Hệ thống"` | **FAIL (ngữ nghĩa, mức thấp)** | `LibraryService.java:611-616` (hard-coded `"Hệ thống"`); `AuditLog.java:12`; `ClientHandler.java:192-200` có `username` nhưng không truyền xuống | Lỗi thực theo ngữ nghĩa `actorUsername`, dù chưa vi phạm câu chữ spec. Xác nhận lại QA-015. Đề xuất đổi chữ ký `getEbook(bookId, siteLocal, username)` và truyền `username` từ `ClientHandler`, đồng bộ test cũ. |
 
@@ -401,10 +401,34 @@ Log: `%TEMP%\opencode\qa-run-client.log`. `target/classes/com/library/client/` c
   1. `QA-003` — client thứ 51 bị timeout do pool cố định 50 (**FAIL, cao**).
   2. `QA-015` — actor audit E-Book luôn là `"Hệ thống"` (**FAIL, thấp/ngữ nghĩa**).
   3. Quyền đọc `GET_ALL_BORROWS`/`GET_ALL_RESERVATIONS`/`GET_SERVER_STATS` cho student (**observation, cần quyết định đặc tả**).
-- **Không phải lỗi (đã phân loại rõ):** host trống, port `abc`/`99999`, multi-copy cùng đầu sách, gợi ý "không đổi", email chưa validate (enhancement), overdue scan không cộng strike (đúng §4.8).
+- **Không phải lỗi (đã phân loại rõ):** host trống, port `abc`/`99999`, gợi ý "không đổi", email chưa validate (enhancement), overdue scan không cộng strike (đúng §4.8). Riêng "multi-copy cùng đầu sách" không còn được chấp nhận: nghiệp vụ mới chặn trùng đầu sách (xem Phần 3).
 - **Rủi ro source-level còn giữ từ Phần 1, không tái hiện được bằng test an toàn:** QA-004/QA-005/QA-006/QA-007/QA-008/QA-013/QA-014/QA-016/QA-017. Riêng QA-001/QA-010 đã cũ vì module client hiện đã tồn tại và UI probe chạy được (`HEADLESS=false`).
 - **Chưa thể xác minh:** chờ 48h/6h theo đồng hồ thật (chỉ seed `expiryDate`); half-open TCP không FIN/RST; LAN 2 máy thật, ngrok/public IP (nhánh `siteLocal=false`), multicast khác subnet; mở PDF bằng trình đọc ngoài; dialog modal "Thêm sinh viên" trên UI (mới kiểm chứng service); crash giữa các lần `save()` `.dat`.
 - **File thay đổi trong phiên này:** `src/test/java/com/library/server/AdvancedQaVerificationTest.java` (mới), `docs/qa-report-dat.md` (phần bổ sung này). Không sửa `src/main/java`, không sửa UI, không sửa `SPECIFICATION.md`, không commit/push/PR.
 - **Local changes có sẵn được giữ nguyên:** `src/main/java/com/library/client/ui/StudentDashboard.java` (modified), `config.properties`, `qr/` (untracked). Probe chỉ ghi trong `%TEMP%\opencode`.
 
 *Phần 2 kết thúc. Mọi kết quả PASS ở trên đều đến từ lệnh chạy thực tế/probe thực tế, không phải suy luận từ source.*
+
+---
+
+# PHẦN 3 — CẬP NHẬT THEO NGHIỆP VỤ "KHÔNG MƯỢN TRÙNG ĐẦU SÁCH" (2026-11-30)
+
+- **Bối cảnh:** `feat/dat-qa` đã merge `origin/main`; `LibraryService.borrowBook()` (`src/main/java/com/library/server/service/LibraryService.java:264-272`) hiện từ chối sinh viên đang mượn bản sao khác của cùng `bookId` bằng `LibraryException(ResponseStatus.ERROR, ...)`. Test cũ `sameTitleCanBeBorrowedUpToQuota` kỳ vọng mượn được 3 bản cùng đầu sách nên bị error.
+- **Kết luận được cập nhật:** kết luận của Phần 2 ("mượn nhiều bản cùng đầu sách là hành vi thiết kế") **không còn đúng**. Hành vi đúng: mỗi sinh viên chỉ có 1 phiếu mượn đang hoạt động cho mỗi đầu sách; request trùng bị từ chối với mã `ERROR`, không ghi phiếu mới và không làm đổi trạng thái/số lượng bản sao; sinh viên vẫn mượn tối đa 3 đầu sách **khác nhau**, đầu sách thứ 4 bị `QUOTA_EXCEEDED`.
+
+| Hạng mục | Kết quả thực tế |
+|---|---|
+| Lệnh chạy | `.\mvnw.cmd clean test` tại thư mục gốc |
+| Exit code | `0`, `BUILD SUCCESS` |
+| Tổng test | 89 |
+| Failures / Errors / Skipped | `0 / 0 / 0` (trước cập nhật: 1 error tại test cũ) |
+| Thời gian | 11.802 s |
+| Log | `%TEMP%\opencode\qa-mvn-clean-test-merge.log` |
+
+**Kiểm chứng trong test đã cập nhật** (`src/test/java/com/library/server/AdvancedQaVerificationTest.java:292`, đổi tên thành `sameTitleCannotBeBorrowedTwiceAndThreeDifferentTitlesAreAllowed`):
+
+- Lần 2 mượn `bookId=1`: `ResponseStatus.ERROR`, thông báo chứa "không thể mượn trùng đầu sách"; số phiếu mượn của `sv001` vẫn là 1.
+- Sau request bị từ chối: danh sách `copyId` của sách 1, tổng số bản (3), số bản `AVAILABLE` (2) và `Book.availableCopies` (2) đều giữ nguyên; sách 4 (bị từ chối do quota) cũng giữ nguyên 3 bản `AVAILABLE`.
+- `sv001` mượn thành công các `bookId` 1, 2, 3 (3 đầu sách khác nhau); request sách 4 trả `QUOTA_EXCEEDED`.
+
+**Phạm vi thay đổi:** chỉ `src/test/java/com/library/server/AdvancedQaVerificationTest.java` và `docs/qa-report-dat.md`. Không sửa `src/main/java`, không đổi dữ liệu demo, không commit/push.

@@ -289,17 +289,56 @@ class AdvancedQaVerificationTest {
     }
 
     @Test
-    void sameTitleCanBeBorrowedUpToQuota() throws Exception {
+    void sameTitleCannotBeBorrowedTwiceAndThreeDifferentTitlesAreAllowed() throws Exception {
         LibraryService service = new LibraryService(new DataStorage(tempDir));
-        List<BorrowRecord> records = new ArrayList<>();
-        for (int i = 0; i < 3; i++) {
-            records.add(service.borrowBook("sv001", 1, 14));
-        }
-        assertEquals(3, records.stream().map(BorrowRecord::getCopyId).distinct().count());
-        assertTrue(records.stream().allMatch(b -> b.getBookId() == 1));
-        LibraryException denied = assertThrows(LibraryException.class,
+
+        BorrowRecord first = service.borrowBook("sv001", 1, 14);
+        assertEquals(1, service.getBorrowsByStudent("sv001").size());
+
+        int availableBeforeDuplicate = countAvailableCopies(service, 1);
+        List<String> copyIdsBeforeDuplicate = service.getCopies(1).stream()
+                .map(BookCopy::getCopyId).collect(Collectors.toList());
+
+        LibraryException duplicate = assertThrows(LibraryException.class,
                 () -> service.borrowBook("sv001", 1, 14));
+        assertEquals(ResponseStatus.ERROR, duplicate.getStatus());
+        assertTrue(duplicate.getMessage().contains("không thể mượn trùng đầu sách"));
+        assertEquals(1, service.getBorrowsByStudent("sv001").size());
+        assertEquals(copyIdsBeforeDuplicate, service.getCopies(1).stream()
+                .map(BookCopy::getCopyId).collect(Collectors.toList()));
+        assertEquals(3, service.getCopies(1).size());
+        assertEquals(availableBeforeDuplicate, countAvailableCopies(service, 1));
+        assertEquals(availableBeforeDuplicate, availableCopies(service, 1));
+
+        List<BorrowRecord> records = new ArrayList<>();
+        records.add(first);
+        for (int bookId = 2; bookId <= 3; bookId++) {
+            records.add(service.borrowBook("sv001", bookId, 14));
+        }
+        assertEquals(3, records.stream().map(BorrowRecord::getBookId).distinct().count());
+        assertEquals(Set.of(1, 2, 3), records.stream()
+                .map(BorrowRecord::getBookId).collect(Collectors.toSet()));
+        assertEquals(3, service.getBorrowsByStudent("sv001").size());
+
+        int availableBeforeQuota = countAvailableCopies(service, 4);
+        LibraryException denied = assertThrows(LibraryException.class,
+                () -> service.borrowBook("sv001", 4, 14));
         assertEquals(ResponseStatus.QUOTA_EXCEEDED, denied.getStatus());
+        assertEquals(availableBeforeQuota, countAvailableCopies(service, 4));
+        assertEquals(availableBeforeQuota, availableCopies(service, 4));
+    }
+
+    private static int countAvailableCopies(LibraryService service, int bookId) {
+        return (int) service.getCopies(bookId).stream()
+                .filter(c -> c.getStatus() == CopyStatus.AVAILABLE).count();
+    }
+
+    private static int availableCopies(LibraryService service, int bookId) {
+        return service.getStorage().loadBooks().stream()
+                .filter(b -> b.getId() == bookId)
+                .findFirst()
+                .orElseThrow()
+                .getAvailableCopies();
     }
 
     @Test
