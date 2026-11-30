@@ -20,4 +20,6 @@ Desktop.ini
 # Runtime data files (optional)
 *.log
 data/
+qr/
+config.properties
 sources.txt

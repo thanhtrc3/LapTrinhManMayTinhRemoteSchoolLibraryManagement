@@ -8,6 +8,8 @@ import com.library.common.model.User;
 import com.library.common.net.Response;
 
 import javax.swing.*;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import java.awt.*;
 
 /**
@@ -174,6 +176,25 @@ public class LoginFrame extends JFrame {
         usernameField.addActionListener(e -> onLogin());
         passwordField.addActionListener(e -> onLogin());
 
+        DocumentListener resetStatusOnEdit = new DocumentListener() {
+            @Override
+            public void insertUpdate(DocumentEvent e) {
+                resetStatusLabel("Chưa kiểm tra kết nối (đã thay đổi địa chỉ)");
+            }
+
+            @Override
+            public void removeUpdate(DocumentEvent e) {
+                resetStatusLabel("Chưa kiểm tra kết nối (đã thay đổi địa chỉ)");
+            }
+
+            @Override
+            public void changedUpdate(DocumentEvent e) {
+                resetStatusLabel("Chưa kiểm tra kết nối (đã thay đổi địa chỉ)");
+            }
+        };
+        hostField.getDocument().addDocumentListener(resetStatusOnEdit);
+        portField.getDocument().addDocumentListener(resetStatusOnEdit);
+
         JPanel centerStack = new JPanel(new BorderLayout(0, 8));
         centerStack.add(authPanel, BorderLayout.NORTH);
         centerStack.add(netPanel, BorderLayout.CENTER);
@@ -190,6 +211,56 @@ public class LoginFrame extends JFrame {
 
     private int resolveCurrentPort() {
         return ClientConfig.resolvePort(portField.getText());
+    }
+
+    /**
+     * Kiểm tra tính hợp lệ của Host và Port trước khi gửi lệnh mạng:
+     * - Nếu để trống Host hoặc Port: hợp lệ, tự dùng mặc định 127.0.0.1:8888.
+     * - Nếu có nhập Port nhưng không phải số nguyên 1..65535 (VD: "abc", "99999"): báo lỗi đỏ và chặn kết nối.
+     * - Nếu Host chứa khoảng trắng ở giữa: báo lỗi đỏ.
+     */
+    private boolean validateHostAndPortOrNotify() {
+        String rawHost = hostField.getText() == null ? "" : hostField.getText().trim();
+        if (!rawHost.isEmpty() && rawHost.contains(" ")) {
+            statusLabel.setForeground(COLOR_ERROR);
+            statusLabel.setText("Host không hợp lệ (không được chứa khoảng trắng)");
+            JOptionPane.showMessageDialog(
+                    this,
+                    "Địa chỉ Host (IP) không hợp lệ: \"" + rawHost + "\"",
+                    "Lỗi cấu hình kết nối",
+                    JOptionPane.WARNING_MESSAGE
+            );
+            return false;
+        }
+
+        String rawPort = portField.getText() == null ? "" : portField.getText().trim();
+        if (!rawPort.isEmpty()) {
+            try {
+                int p = Integer.parseInt(rawPort);
+                if (p < 1 || p > 65535) {
+                    statusLabel.setForeground(COLOR_ERROR);
+                    statusLabel.setText("Port không hợp lệ (phải từ 1 đến 65535)");
+                    JOptionPane.showMessageDialog(
+                            this,
+                            "Port \"" + rawPort + "\" nằm ngoài dải hợp lệ (1 - 65535).\nHãy nhập số từ 1 đến 65535 hoặc để trống để dùng mặc định 8888.",
+                            "Port không hợp lệ",
+                            JOptionPane.WARNING_MESSAGE
+                    );
+                    return false;
+                }
+            } catch (NumberFormatException ex) {
+                statusLabel.setForeground(COLOR_ERROR);
+                statusLabel.setText("Port không hợp lệ (phải là số nguyên 1 - 65535)");
+                JOptionPane.showMessageDialog(
+                        this,
+                        "Port \"" + rawPort + "\" không phải là số nguyên hợp lệ.\nHãy nhập số từ 1 đến 65535 hoặc để trống để dùng mặc định 8888.",
+                        "Port không hợp lệ",
+                        JOptionPane.WARNING_MESSAGE
+                );
+                return false;
+            }
+        }
+        return true;
     }
 
     private void setControlsEnabled(boolean enabled) {
@@ -210,6 +281,9 @@ public class LoginFrame extends JFrame {
     }
 
     private void onPingTest() {
+        if (!validateHostAndPortOrNotify()) {
+            return;
+        }
         String host = resolveCurrentHost();
         int port = resolveCurrentPort();
         resetStatusLabel("Đang kiểm tra kết nối tới " + host + ":" + port + "...");
@@ -226,25 +300,32 @@ public class LoginFrame extends JFrame {
                 setControlsEnabled(true);
                 try {
                     boolean ok = Boolean.TRUE.equals(get());
-                    updatePingStatus(ok);
+                    updatePingStatus(ok, host, port);
                 } catch (Exception ex) {
-                    updatePingStatus(false);
+                    updatePingStatus(false, host, port);
                 }
             }
         }.execute();
     }
 
     private void updatePingStatus(boolean ok) {
+        updatePingStatus(ok, resolveCurrentHost(), resolveCurrentPort());
+    }
+
+    private void updatePingStatus(boolean ok, String host, int port) {
         if (ok) {
             statusLabel.setForeground(COLOR_OK);
-            statusLabel.setText("Kết nối OK");
+            statusLabel.setText("Kết nối OK (" + host + ":" + port + ")");
         } else {
             statusLabel.setForeground(COLOR_ERROR);
-            statusLabel.setText("Không kết nối được");
+            statusLabel.setText("Không kết nối được (" + host + ":" + port + ")");
         }
     }
 
     private void onDiscoverLan() {
+        if (!validateHostAndPortOrNotify()) {
+            return;
+        }
         int port = resolveCurrentPort();
         resetStatusLabel("Đang tìm Server trong LAN...");
         setControlsEnabled(false);
@@ -268,12 +349,12 @@ public class LoginFrame extends JFrame {
                     String foundIp = get();
                     if (foundIp != null) {
                         hostField.setText(foundIp);
-                        updatePingStatus(pingOk);
+                        updatePingStatus(pingOk, foundIp, port);
                     } else {
-                        updatePingStatus(false);
+                        updatePingStatus(false, resolveCurrentHost(), port);
                     }
                 } catch (Exception ex) {
-                    updatePingStatus(false);
+                    updatePingStatus(false, resolveCurrentHost(), port);
                 }
             }
         }.execute();
@@ -291,6 +372,9 @@ public class LoginFrame extends JFrame {
     }
 
     private void onLogin() {
+        if (!validateHostAndPortOrNotify()) {
+            return;
+        }
         String username = usernameField.getText() == null ? "" : usernameField.getText().trim();
         String password = new String(passwordField.getPassword());
 
