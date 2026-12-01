@@ -176,12 +176,22 @@ public class ClientHandler implements Runnable {
                 service.recordSearch(username, optionalString(payload, "keyword"), optionalString(payload, "category"));
                 yield ok("Đã ghi nhận tìm kiếm", null);
             }
-            case BORROW -> ok("Mượn sách thành công", service.borrowBook(
-                    username, requireInt(payload, "bookId"), optionalInt(payload, "days", 14)));
+            case BORROW -> {
+                requireStudent();
+                yield ok("Mượn sách thành công", service.borrowBook(
+                        username, requireInt(payload, "bookId"), optionalInt(payload, "days", 14)));
+            }
             case RETURN -> ok("Trả sách thành công", service.returnBook(username, requireString(payload, "copyId")));
-            case RENEW -> ok("Gia hạn thành công", service.renewBook(username, requireLong(payload, "borrowRecordId")));
-            case RESERVE -> ok("Đặt trước thành công", service.reserveBook(username, requireInt(payload, "bookId")));
+            case RENEW -> {
+                requireStudent();
+                yield ok("Gia hạn thành công", service.renewBook(username, requireLong(payload, "borrowRecordId")));
+            }
+            case RESERVE -> {
+                requireStudent();
+                yield ok("Đặt trước thành công", service.reserveBook(username, requireInt(payload, "bookId")));
+            }
             case CANCEL_RESERVATION -> {
+                requireStudent();
                 service.cancelReservation(username, requireLong(payload, "reservationId"));
                 yield ok("Đã hủy đặt trước", null);
             }
@@ -215,7 +225,7 @@ public class ClientHandler implements Runnable {
             }
             case UNBLOCK_USER -> {
                 requireLibrarian();
-                yield ok("Đã mở khóa", service.unblockUser(requireString(payload, "username")));
+                yield ok("Đã mở khóa", service.unblockUser(requireString(payload, "username"), username));
             }
             case ADD_BOOK -> {
                 requireLibrarian();
@@ -291,6 +301,12 @@ public class ClientHandler implements Runnable {
     private void requireLibrarian() throws LibraryException {
         if (sessionUser == null || sessionUser.getRole() != Role.LIBRARIAN) {
             throw new LibraryException(ResponseStatus.UNAUTHORIZED, "Chỉ thủ thư được phép thực hiện lệnh này");
+        }
+    }
+
+    private void requireStudent() throws LibraryException {
+        if (sessionUser == null || sessionUser.getRole() != Role.STUDENT) {
+            throw new LibraryException(ResponseStatus.UNAUTHORIZED, "Chỉ sinh viên được phép thực hiện lệnh này");
         }
     }
 

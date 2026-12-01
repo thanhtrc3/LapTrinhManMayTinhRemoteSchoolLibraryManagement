@@ -26,6 +26,18 @@ public class UdpDiscoveryClient {
     }
 
     public static String discoverServerIp(int port, int timeoutMs) {
+        String[] endpoint = discoverServerEndpoint(port, timeoutMs);
+        return endpoint != null ? endpoint[0] : null;
+    }
+
+    public static String[] discoverServerEndpoint(int timeoutMs) {
+        return discoverServerEndpoint(DISCOVERY_PORT, timeoutMs);
+    }
+
+    /**
+     * Trả về mảng {ip, port} khi tìm thấy Server (hỗ trợ cả "LIBRARY_SERVER:ip:port" và định dạng cũ "LIBRARY_SERVER:ip").
+     */
+    public static String[] discoverServerEndpoint(int port, int timeoutMs) {
         byte[] payload = DISCOVERY_REQUEST.getBytes(StandardCharsets.UTF_8);
         try (DatagramSocket socket = new DatagramSocket()) {
             socket.setBroadcast(true);
@@ -51,11 +63,25 @@ public class UdpDiscoveryClient {
 
             String text = new String(response.getData(), response.getOffset(), response.getLength(), StandardCharsets.UTF_8).trim();
             if (text.startsWith(DISCOVERY_PREFIX)) {
-                String ip = text.substring(DISCOVERY_PREFIX.length()).trim();
-                if (!ip.isEmpty()) {
-                    return ip;
+                String body = text.substring(DISCOVERY_PREFIX.length()).trim();
+                String ip = body;
+                String tcpPort = null;
+                int lastColon = body.lastIndexOf(':');
+                if (lastColon > 0 && lastColon < body.length() - 1) {
+                    String candidatePort = body.substring(lastColon + 1).trim();
+                    try {
+                        int parsed = Integer.parseInt(candidatePort);
+                        if (parsed >= 1 && parsed <= 65535) {
+                            ip = body.substring(0, lastColon).trim();
+                            tcpPort = String.valueOf(parsed);
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
                 }
-                return response.getAddress().getHostAddress();
+                if (ip.isEmpty()) {
+                    ip = response.getAddress().getHostAddress();
+                }
+                return new String[]{ip, tcpPort};
             }
         } catch (Exception ignored) {
         }

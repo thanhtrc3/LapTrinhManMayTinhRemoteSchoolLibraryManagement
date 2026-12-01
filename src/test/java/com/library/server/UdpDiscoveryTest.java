@@ -1,5 +1,6 @@
 package com.library.server;
 
+import com.library.client.net.UdpDiscoveryClient;
 import com.library.server.net.LibraryServer;
 import com.library.server.net.UdpDiscoveryServer;
 import com.library.server.service.LibraryService;
@@ -33,9 +34,14 @@ class UdpDiscoveryTest {
             DatagramPacket reply = new DatagramPacket(new byte[512], 512);
             client.receive(reply);
             String message = new String(reply.getData(), reply.getOffset(), reply.getLength(), StandardCharsets.UTF_8);
-            assertEquals(UdpDiscoveryServer.RESPONSE_PREFIX + "127.0.0.1", message);
+            assertEquals(UdpDiscoveryServer.RESPONSE_PREFIX + "127.0.0.1:" + server.getTcpPort(), message);
             assertEquals(server.getUdpPort(), reply.getPort());
             assertEquals(InetAddress.getLoopbackAddress(), reply.getAddress());
+
+            String[] endpoint = UdpDiscoveryClient.discoverServerEndpoint(server.getUdpPort(), 1500);
+            assertNotNull(endpoint);
+            assertEquals("127.0.0.1", endpoint[0]);
+            assertEquals(String.valueOf(server.getTcpPort()), endpoint[1]);
         } finally {
             server.stop();
         }

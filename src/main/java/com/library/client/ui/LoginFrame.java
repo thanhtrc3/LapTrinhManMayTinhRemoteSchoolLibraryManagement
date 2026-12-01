@@ -326,35 +326,43 @@ public class LoginFrame extends JFrame {
         if (!validateHostAndPortOrNotify()) {
             return;
         }
-        int port = resolveCurrentPort();
+        int fallbackPort = resolveCurrentPort();
         resetStatusLabel("Đang tìm Server trong LAN...");
         setControlsEnabled(false);
 
-        new SwingWorker<String, Void>() {
+        new SwingWorker<String[], Void>() {
             private boolean pingOk;
+            private int discoveredPort = fallbackPort;
 
             @Override
-            protected String doInBackground() {
-                String foundIp = UdpDiscoveryClient.discoverServerIp(2000);
-                if (foundIp != null) {
-                    pingOk = LibraryClient.testConnection(foundIp, port);
+            protected String[] doInBackground() {
+                String[] endpoint = UdpDiscoveryClient.discoverServerEndpoint(2000);
+                if (endpoint != null && endpoint[0] != null) {
+                    if (endpoint[1] != null) {
+                        try {
+                            discoveredPort = Integer.parseInt(endpoint[1]);
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                    pingOk = LibraryClient.testConnection(endpoint[0], discoveredPort);
                 }
-                return foundIp;
+                return endpoint;
             }
 
             @Override
             protected void done() {
                 setControlsEnabled(true);
                 try {
-                    String foundIp = get();
-                    if (foundIp != null) {
-                        hostField.setText(foundIp);
-                        updatePingStatus(pingOk, foundIp, port);
+                    String[] endpoint = get();
+                    if (endpoint != null && endpoint[0] != null) {
+                        hostField.setText(endpoint[0]);
+                        portField.setText(String.valueOf(discoveredPort));
+                        updatePingStatus(pingOk, endpoint[0], discoveredPort);
                     } else {
-                        updatePingStatus(false, resolveCurrentHost(), port);
+                        updatePingStatus(false, resolveCurrentHost(), fallbackPort);
                     }
                 } catch (Exception ex) {
-                    updatePingStatus(false, resolveCurrentHost(), port);
+                    updatePingStatus(false, resolveCurrentHost(), fallbackPort);
                 }
             }
         }.execute();

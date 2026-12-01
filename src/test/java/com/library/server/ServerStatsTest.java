@@ -1,6 +1,10 @@
 package com.library.server;
 
+import com.library.client.net.LibraryClient;
+import com.library.client.net.RealtimeListener;
+import com.library.common.model.AuditAction;
 import com.library.common.net.CommandType;
+import com.library.common.net.RealtimeEvent;
 import com.library.common.net.Response;
 import com.library.common.net.ResponseStatus;
 import com.library.common.net.ServerStats;
@@ -10,10 +14,13 @@ import com.library.server.storage.DataStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -36,6 +43,11 @@ class ServerStatsTest {
             assertEquals(ResponseStatus.UNAUTHORIZED, student.send(CommandType.GET_SERVER_STATS, Map.of()).getStatus());
             assertEquals(ResponseStatus.UNAUTHORIZED, student.send(CommandType.GET_ALL_BORROWS, Map.of()).getStatus());
             assertEquals(ResponseStatus.UNAUTHORIZED, student.send(CommandType.GET_ALL_RESERVATIONS, Map.of()).getStatus());
+
+            // QA-04: Thủ thư không được gọi các lệnh mượn/đặt trước/gia hạn dành cho sinh viên
+            assertEquals(ResponseStatus.UNAUTHORIZED, admin.send(CommandType.BORROW, Map.of("bookId", 1, "days", 14)).getStatus());
+            assertEquals(ResponseStatus.UNAUTHORIZED, admin.send(CommandType.RESERVE, Map.of("bookId", 1)).getStatus());
+            assertEquals(ResponseStatus.UNAUTHORIZED, admin.send(CommandType.RENEW, Map.of("borrowRecordId", 1L)).getStatus());
 
             Response stats = admin.send(CommandType.GET_SERVER_STATS, Map.of());
             assertEquals(ResponseStatus.OK, stats.getStatus());
@@ -83,6 +95,64 @@ class ServerStatsTest {
             }
             server.stop();
         }
+    }
+
+    @Test
+    void clientNotifiesOnDisconnectAndCanReconnectAndLogin() throws Exception {
+        int tcpPort = NetworkTestSupport.freeTcpPort();
+        DataStorage storage = new DataStorage(tempDir);
+        LibraryService service = new LibraryService(storage);
+        LibraryServer server = new LibraryServer(tcpPort, service,
+                NetworkTestSupport.freeUdpPort(), "127.0.0.1", "224.0.0.100", 9999);
+        server.start();
+
+        CountDownLatch disconnectedLatch = new CountDownLatch(1);
+        LibraryClient client = new LibraryClient();
+        client.addListener(new RealtimeListener() {
+            @Override
+            public void onEvent(RealtimeEvent event) {
+            }
+
+            @Override
+            public void onDisconnected(IOException cause) {
+                disconnectedLatch.countDown();
+            }
+        });
+
+        LibraryServer restarted = null;
+        try {
+            client.connect("127.0.0.1", tcpPort);
+            assertTrue(client.login("sv001", "123").isOk());
+
+            // Tắt server đột ngột -> listener phải nhận callback onDisconnected
+            server.stop();
+            assertTrue(disconnectedLatch.await(3, TimeUnit.SECONDS), "Client phải báo onDisconnected khi server tắt");
+            assertFalse(client.isConnected());
+
+            // Khởi động lại server cùng cổng -> reconnectAndLogin thành công
+            restarted = new LibraryServer(tcpPort, new LibraryService(storage),
+                    NetworkTestSupport.freeUdpPort(), "127.0.0.1", "224.0.0.100", 9999);
+            restarted.start();
+            Response reLogin = client.reconnectAndLogin();
+            assertEquals(ResponseStatus.OK, reLogin.getStatus());
+            assertTrue(client.isConnected());
+            assertEquals(ResponseStatus.OK, client.send(CommandType.PING).getStatus());
+        } finally {
+            client.close();
+            server.stop();
+            if (restarted != null) {
+                restarted.stop();
+            }
+        }
+    }
+
+    @Test
+    void unblockLogsActualLibrarianActor() throws Exception {
+        DataStorage storage = new DataStorage(tempDir);
+        LibraryService service = new LibraryService(storage);
+        service.unblockUser("sv001", "thuthu_b");
+        assertTrue(service.getAuditLogs().stream()
+                .anyMatch(log -> log.getAction() == AuditAction.UNBLOCK && "thuthu_b".equals(log.getActorUsername())));
     }
 
     private LibraryServer newServer() throws Exception {

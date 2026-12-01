@@ -231,7 +231,7 @@ public class LibraryService {
                 List<BookCopy> copies = storage.loadCopies();
                 List<ReservationRecord> reservations = storage.loadReservations();
 
-                // Kiểm tra xem sinh viên có bản sao RESERVED dành riêng cho mình không
+                // Kiểm tra xem sinh viên có bản sao RESERVED dành riêng cho mình không (chưa đổi trạng thái vội)
                 Optional<ReservationRecord> myReservation = reservations.stream()
                         .filter(r -> r.getBookId() == bookId && r.getStudentId().equals(studentId)
                                 && r.getStatus() == ReservationStatus.PENDING && r.getAssignedCopyId() != null
@@ -239,13 +239,12 @@ public class LibraryService {
                         .findFirst();
 
                 BookCopy targetCopy = null;
+                ReservationRecord fulfilledReservation = null;
                 if (myReservation.isPresent()) {
                     String reservedCopyId = myReservation.get().getAssignedCopyId();
                     targetCopy = copies.stream().filter(c -> c.getCopyId().equals(reservedCopyId)).findFirst().orElse(null);
                     if (targetCopy != null) {
-                        myReservation.get().setStatus(ReservationStatus.FULFILLED);
-                        expiringNotifiedIds.remove(myReservation.get().getId());
-                        storage.saveReservations(reservations);
+                        fulfilledReservation = myReservation.get();
                     }
                 }
 
@@ -261,7 +260,7 @@ public class LibraryService {
                     throw new LibraryException(ResponseStatus.OUT_OF_STOCK, "Sách đã hết bản sao khả dụng");
                 }
 
-                // Chặn sinh viên mượn trùng nhiều bản sao của cùng một đầu sách đang mượn
+                // Chặn sinh viên mượn trùng đầu sách trước khi ghi nhận FULFILLED hay đổi trạng thái bản sao
                 boolean alreadyBorrowingSameBook = borrows.stream()
                         .anyMatch(b -> b.getStudentId().equalsIgnoreCase(studentId)
                                 && b.getBookId() == bookId
@@ -269,6 +268,12 @@ public class LibraryService {
                 if (alreadyBorrowingSameBook) {
                     throw new LibraryException(ResponseStatus.ERROR,
                             "Bạn đang mượn một bản sao của đầu sách này rồi, không thể mượn trùng đầu sách");
+                }
+
+                if (fulfilledReservation != null) {
+                    fulfilledReservation.setStatus(ReservationStatus.FULFILLED);
+                    expiringNotifiedIds.remove(fulfilledReservation.getId());
+                    storage.saveReservations(reservations);
                 }
 
                 // Cập nhật trạng thái bản sao
@@ -628,9 +633,7 @@ public class LibraryService {
     public byte[] getEbook(int bookId, boolean siteLocal, String actorUsername) {
         String actor = (actorUsername == null || actorUsername.isBlank()) ? "Hệ thống" : actorUsername.trim();
         addAudit(AuditAction.EBOOK_DOWNLOAD, actor, "Tải E-Book ID: " + bookId + " (siteLocal=" + siteLocal + ")");
-        byte[] bytes = storage.getEbookBytes(bookId, siteLocal);
-        publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, null, "Tải E-Book ID: " + bookId, null));
-        return bytes;
+        return storage.getEbookBytes(bookId, siteLocal);
     }
 
     public List<AuditLog> getAuditLogs() {
@@ -642,6 +645,10 @@ public class LibraryService {
     }
 
     public User unblockUser(String username) throws LibraryException {
+        return unblockUser(username, "admin");
+    }
+
+    public User unblockUser(String username, String actorUsername) throws LibraryException {
         User user;
         synchronized (globalLock) {
             List<User> users = storage.loadUsers();
@@ -653,7 +660,8 @@ public class LibraryService {
             storage.saveUsers(users);
         }
 
-        addAudit(AuditAction.UNBLOCK, "admin", "Mở khóa tài khoản cho sinh viên: " + username);
+        String actor = (actorUsername == null || actorUsername.isBlank()) ? "admin" : actorUsername.trim();
+        addAudit(AuditAction.UNBLOCK, actor, "Mở khóa tài khoản cho sinh viên: " + username);
         publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, null, "Mở khóa tài khoản: " + username, user));
         return user;
     }
@@ -778,6 +786,11 @@ public class LibraryService {
                     .anyMatch(c -> c.getBookId() == bookId && c.getStatus() != CopyStatus.AVAILABLE);
             if (hasActiveCopies) {
                 throw new LibraryException(ResponseStatus.ERROR, "Không thể xóa sách đang có bản sao được mượn hoặc giữ chỗ");
+            }
+            boolean hasPendingReservations = storage.loadReservations().stream()
+                    .anyMatch(r -> r.getBookId() == bookId && r.getStatus() == ReservationStatus.PENDING);
+            if (hasPendingReservations) {
+                throw new LibraryException(ResponseStatus.ERROR, "Không thể xóa sách đang có sinh viên đặt trước");
             }
 
             // Xóa bản sao

@@ -14,6 +14,7 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -37,10 +38,16 @@ public class LibraryClient implements AutoCloseable {
     private final Object sendLock = new Object();
     private final AtomicLong requestIdGenerator = new AtomicLong(0);
     private final ConcurrentHashMap<Long, Response> pendingResponses = new ConcurrentHashMap<>();
+    private final Set<Long> waitingRequestIds = ConcurrentHashMap.newKeySet();
     private final CopyOnWriteArrayList<RealtimeListener> listeners = new CopyOnWriteArrayList<>();
 
     private volatile boolean connected;
+    private volatile boolean manualDisconnect;
     private volatile IOException disconnectCause;
+    private volatile String lastHost;
+    private volatile int lastPort = ClientConfig.DEFAULT_PORT;
+    private volatile String lastUsername;
+    private volatile String lastPassword;
     private Thread readerThread;
 
     public synchronized void connect(String host, int port) throws IOException {
@@ -61,7 +68,10 @@ public class LibraryClient implements AutoCloseable {
             this.socket = s;
             this.out = oos;
             this.in = ois;
+            this.lastHost = resolvedHost;
+            this.lastPort = resolvedPort;
             this.disconnectCause = null;
+            this.manualDisconnect = false;
             this.connected = true;
 
             this.readerThread = new Thread(this::readLoop, "library-client-reader");
@@ -82,8 +92,10 @@ public class LibraryClient implements AutoCloseable {
                 Object obj = in.readObject();
                 if (obj instanceof Response response) {
                     synchronized (pendingResponses) {
-                        pendingResponses.put(response.getRequestId(), response);
-                        pendingResponses.notifyAll();
+                        if (waitingRequestIds.contains(response.getRequestId())) {
+                            pendingResponses.put(response.getRequestId(), response);
+                            pendingResponses.notifyAll();
+                        }
                     }
                 } else if (obj instanceof RealtimeEvent event) {
                     dispatchEvent(event);
@@ -98,9 +110,13 @@ public class LibraryClient implements AutoCloseable {
                 disconnectCause = new IOException("Không đọc được gói tin từ server", e);
             }
         } finally {
+            boolean unexpectedDrop = !manualDisconnect;
             connected = false;
             synchronized (pendingResponses) {
                 pendingResponses.notifyAll();
+            }
+            if (unexpectedDrop) {
+                dispatchDisconnected(disconnectCause);
             }
         }
     }
@@ -115,6 +131,15 @@ public class LibraryClient implements AutoCloseable {
         }
     }
 
+    private void dispatchDisconnected(IOException cause) {
+        for (RealtimeListener listener : listeners) {
+            try {
+                listener.onDisconnected(cause);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     public Response send(Request request) throws IOException {
         if (request == null) {
             throw new IllegalArgumentException("Request không được null");
@@ -125,37 +150,43 @@ public class LibraryClient implements AutoCloseable {
 
         long id = requestIdGenerator.incrementAndGet();
         request.setRequestId(id);
+        waitingRequestIds.add(id);
 
-        synchronized (sendLock) {
-            if (!connected) {
-                throw new IOException("Mất kết nối tới server", disconnectCause);
-            }
-            out.reset();
-            out.writeObject(request);
-            out.flush();
-        }
-
-        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(REQUEST_TIMEOUT_MS);
-        synchronized (pendingResponses) {
-            while (true) {
-                Response response = pendingResponses.remove(id);
-                if (response != null) {
-                    return response;
-                }
+        try {
+            synchronized (sendLock) {
                 if (!connected) {
                     throw new IOException("Mất kết nối tới server", disconnectCause);
                 }
-                long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
-                if (remainingMs <= 0) {
-                    throw new SocketTimeoutException("Hết thời gian chờ phản hồi từ server (10s)");
-                }
-                try {
-                    pendingResponses.wait(remainingMs);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IOException("Bị gián đoạn khi chờ phản hồi từ server", e);
+                out.reset();
+                out.writeObject(request);
+                out.flush();
+            }
+
+            long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(REQUEST_TIMEOUT_MS);
+            synchronized (pendingResponses) {
+                while (true) {
+                    Response response = pendingResponses.remove(id);
+                    if (response != null) {
+                        return response;
+                    }
+                    if (!connected) {
+                        throw new IOException("Mất kết nối tới server", disconnectCause);
+                    }
+                    long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+                    if (remainingMs <= 0) {
+                        throw new SocketTimeoutException("Hết thời gian chờ phản hồi từ server (10s)");
+                    }
+                    try {
+                        pendingResponses.wait(remainingMs);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("Bị gián đoạn khi chờ phản hồi từ server", e);
+                    }
                 }
             }
+        } finally {
+            waitingRequestIds.remove(id);
+            pendingResponses.remove(id);
         }
     }
 
@@ -171,7 +202,23 @@ public class LibraryClient implements AutoCloseable {
         Map<String, Object> payload = new HashMap<>();
         payload.put("username", username);
         payload.put("password", password);
-        return send(CommandType.LOGIN, payload);
+        Response response = send(CommandType.LOGIN, payload);
+        if (response != null && response.isOk()) {
+            this.lastUsername = username;
+            this.lastPassword = password;
+        }
+        return response;
+    }
+
+    public synchronized Response reconnectAndLogin() throws IOException {
+        if (lastHost == null || lastHost.isBlank()) {
+            throw new IOException("Không có thông tin máy chủ để kết nối lại");
+        }
+        connect(lastHost, lastPort);
+        if (lastUsername != null && lastPassword != null) {
+            return login(lastUsername, lastPassword);
+        }
+        return send(CommandType.PING);
     }
 
     public void addListener(RealtimeListener listener) {
@@ -189,6 +236,7 @@ public class LibraryClient implements AutoCloseable {
     }
 
     public synchronized void disconnect() {
+        manualDisconnect = true;
         connected = false;
         if (socket != null) {
             try {
@@ -200,6 +248,7 @@ public class LibraryClient implements AutoCloseable {
         out = null;
         in = null;
         synchronized (pendingResponses) {
+            waitingRequestIds.clear();
             pendingResponses.clear();
             pendingResponses.notifyAll();
         }

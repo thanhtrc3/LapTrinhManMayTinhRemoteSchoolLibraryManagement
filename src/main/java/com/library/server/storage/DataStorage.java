@@ -6,9 +6,11 @@ import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -50,9 +52,9 @@ public class DataStorage {
             throw new IllegalStateException("Không thể tạo thư mục lưu trữ: " + dataDir, e);
         }
 
-        // Tự động nạp dữ liệu mẫu ban đầu nếu users.dat chưa tồn tại
+        // Tự động nạp dữ liệu mẫu ban đầu nếu users.dat chưa tồn tại hoặc rỗng
         Path usersFile = dataDir.resolve("users.dat");
-        if (!Files.exists(usersFile)) {
+        if (!Files.exists(usersFile) || loadUsers().isEmpty()) {
             seedInitialData();
         } else {
             upgradeLegacyBlankEbooksIfNeeded();
@@ -152,23 +154,29 @@ public class DataStorage {
     public byte[] getEbookBytes(int bookId, boolean siteLocal) {
         String fileName = siteLocal ? (bookId + "_full.pdf") : (bookId + "_preview.pdf");
         Path file = ebooksDir.resolve(fileName);
-        if (!Files.exists(file)) {
-            // Thử file dự phòng <id>.pdf nếu không có _full
-            file = ebooksDir.resolve(bookId + ".pdf");
+        if (siteLocal && !Files.exists(file)) {
+            // Chỉ nhánh nội bộ (siteLocal) mới fallback sang <id>.pdf (vì <id>.pdf là bản đầy đủ)
+            Path legacyFull = ebooksDir.resolve(bookId + ".pdf");
+            if (Files.exists(legacyFull)) {
+                file = legacyFull;
+            }
         }
         if (!Files.exists(file)) {
-            // Sách mới được Thủ thư thêm sau khi seed: tự sinh PDF mẫu có nội dung trang thật để tải E-Book luôn mở đọc được
+            // Tự sinh PDF đúng quyền (full hoặc preview 5 trang) nếu chưa có file tương ứng
             String bookTitle = resolveBookTitle(bookId);
-            byte[] generated = createSamplePdf(bookTitle, true);
-            byte[] generatedPreview = createSamplePdf(bookTitle, false);
+            byte[] generated = createSamplePdf(bookTitle, siteLocal);
             try {
                 Files.createDirectories(ebooksDir);
-                Files.write(ebooksDir.resolve(bookId + "_full.pdf"), generated);
-                Files.write(ebooksDir.resolve(bookId + "_preview.pdf"), generatedPreview);
-                Files.write(ebooksDir.resolve(bookId + ".pdf"), generated);
+                Files.write(file, generated);
+                if (siteLocal) {
+                    Path legacyFull = ebooksDir.resolve(bookId + ".pdf");
+                    if (!Files.exists(legacyFull)) {
+                        Files.write(legacyFull, generated);
+                    }
+                }
             } catch (IOException ignored) {
             }
-            return siteLocal ? generated : generatedPreview;
+            return generated;
         }
         try {
             byte[] existing = Files.readAllBytes(file);
@@ -196,17 +204,30 @@ public class DataStorage {
             if (obj instanceof List) {
                 return new ArrayList<>((List<T>) obj);
             }
-            return new ArrayList<>();
+            throw new IllegalStateException("Định dạng file dữ liệu không hợp lệ: " + fileName);
         } catch (IOException | ClassNotFoundException e) {
-            return new ArrayList<>();
+            throw new IllegalStateException("Không thể đọc file dữ liệu " + fileName + " (file có thể bị hỏng): " + e.getMessage(), e);
         }
     }
 
     private <T> void save(String fileName, List<T> list) {
         Path file = dataDir.resolve(fileName);
-        try (ObjectOutputStream oos = new ObjectOutputStream(Files.newOutputStream(file))) {
-            oos.writeObject(new ArrayList<>(list));
+        Path tmpFile = dataDir.resolve(fileName + ".tmp");
+        try {
+            try (ObjectOutputStream oos = new ObjectOutputStream(Files.newOutputStream(tmpFile))) {
+                oos.writeObject(new ArrayList<>(list));
+                oos.flush();
+            }
+            try {
+                Files.move(tmpFile, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmpFile, file, StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (IOException e) {
+            try {
+                Files.deleteIfExists(tmpFile);
+            } catch (IOException ignored) {
+            }
             throw new IllegalStateException("Lỗi ghi dữ liệu ra file " + fileName + ": " + e.getMessage(), e);
         }
     }
@@ -292,98 +313,131 @@ public class DataStorage {
     }
 
     /**
-     * Sinh tệp PDF chuẩn 1.4 có đầy đủ Content Stream (/Font /Helvetica, khung tiêu đề, nội dung chương mục)
-     * và bảng xref tính offset byte chính xác để mở xem trực tiếp trên mọi trình đọc PDF (Edge, Chrome, Acrobat).
+     * Sinh tệp PDF chuẩn 1.4 nhiều trang (bản Preview: đúng 5 trang; bản Full: 7 trang đầy đủ)
+     * với bảng xref tính offset byte chính xác để mở xem trực tiếp trên mọi trình đọc PDF.
      */
     private static byte[] createSamplePdf(String rawTitle, boolean isFull) {
         String asciiTitle = toAsciiSafe(rawTitle);
         String editionBadge = isFull
                 ? "BAN DAY DU (FULL CAMPUS LAN EDITION - UNLOCKED ALL CHAPTERS)"
-                : "BAN XEM TRUOC (PREVIEW INTERNET/TUNNEL EDITION - 5 PAGES LIMIT)";
+                : "BAN XEM TRUOC (PREVIEW EDITION - 5 PAGES LIMIT)";
+        int totalPages = isFull ? 7 : 5;
 
+        List<String> pageStreams = new ArrayList<>();
+        pageStreams.add(buildCoverPageStream(asciiTitle, editionBadge, isFull, totalPages));
+
+        String[] chapterTitles = {
+                "Chuong 1: Tong quan Kien truc Mang Khach/Chu (Client/Server) va Da luong Thread Pool",
+                "Chuong 2: Giao thuc TCP Persistent Connection va Quy tac chong Deadlock ObjectStream",
+                "Chuong 3: Ky thuat Khoa hat min (Fine-grained ReentrantLock) xu ly tranh chap dong thoi",
+                "Chuong 4: Tu dong kham pha dich vu LAN bang UDP Broadcast (DatagramSocket Port 8889)",
+                "Chuong 5: Phat thanh thong bao toan truong qua UDP Multicast Group (224.0.0.100:9999)",
+                "Chuong 6: Thuat toan Tim kiem mo (Fuzzy Search NFD + Levenshtein Distance <= 2)"
+        };
+
+        for (int page = 2; page <= totalPages; page++) {
+            String chapter = chapterTitles[page - 2];
+            pageStreams.add(buildChapterPageStream(asciiTitle, chapter, page, totalPages, isFull));
+        }
+        return buildMultiPagePdf(pageStreams);
+    }
+
+    private static String buildCoverPageStream(String asciiTitle, String editionBadge, boolean isFull, int totalPages) {
         StringBuilder stream = new StringBuilder();
-        // Vẽ khung nền header trên trang PDF
         stream.append("0.15 0.28 0.48 rg 40 700 532 58 re f\n");
         stream.append("0.92 0.95 0.99 rg 40 650 532 42 re f\n");
         stream.append("0.75 0.80 0.88 RG 1 w 40 80 532 612 re S\n");
-
         stream.append("BT\n");
         stream.append("1 1 1 rg /F2 15 Tf 54 734 Td (HE THONG THU VIEN SO TRUONG DAI HOC - E-BOOK) Tj\n");
         stream.append("/F1 10 Tf 0 -18 Td (Remote School Library Management System - Network Socket Stream) Tj\n");
-
         if (isFull) {
             stream.append("0.05 0.45 0.15 rg /F2 11 Tf 0 -38 Td ([PHAN QUYEN MANG NOI BO: ")
                     .append(escapePdfText(editionBadge)).append("]) Tj\n");
         } else {
-            stream.append("0.75 0.20 0.10 rg /F2 11 Tf 0 -38 Td ([PHAN QUYEN INTERNET NGOAI: ")
+            stream.append("0.75 0.20 0.10 rg /F2 11 Tf 0 -38 Td ([PHAN QUYEN NGOAI LAN: ")
                     .append(escapePdfText(editionBadge)).append("]) Tj\n");
         }
         stream.append("0.15 0.15 0.15 rg /F1 10 Tf 0 -16 Td (Kiem tra vi tri mang: InetAddress.isSiteLocalAddress() = ")
-                .append(isFull ? "TRUE (LAN / Localhost)" : "FALSE (Public / TCP Tunnel)").append(") Tj\n");
-
-        stream.append("0 0 0 rg /F2 14 Tf 0 -42 Td (Tai lieu: ")
-                .append(escapePdfText(asciiTitle)).append(") Tj\n");
-
+                .append(isFull ? "TRUE (LAN / Localhost)" : "FALSE (Public / External)").append(") Tj\n");
+        stream.append("0 0 0 rg /F2 14 Tf 0 -42 Td (Tai lieu: ").append(escapePdfText(asciiTitle)).append(") Tj\n");
         stream.append("/F2 11 Tf 0 -30 Td (1. GIOI THIEU TONG QUAN HOC PHAN) Tj\n");
         stream.append("/F1 10.5 Tf 0 -18 Td (- Tai lieu dien tu duoc truyen truc tiep qua luong TCP Socket (ObjectOutputStream).) Tj\n");
-        stream.append("0 -16 Td (- He thong tu dong phan quyen ban Full hoac Preview dua tren dia chi IP cua Client.) Tj\n");
-        stream.append("0 -16 Td (- Moi luot tai E-Book deu duoc ghi nhan vao Nhat ky He thong (AuditLog: EBOOK_DOWNLOAD)) Tj\n");
-        stream.append("0 -16 Td (  va cong don bang thong truyen tai tren Bo giam sat Server (ServerStatsTracker).) Tj\n");
-
+        stream.append("0 -16 Td (- He thong tu dong phan quyen ban Full (7 trang) hoac Preview (5 trang) theo dia chi IP.) Tj\n");
+        stream.append("0 -16 Td (- Moi luot tai E-Book deu duoc ghi nhan vao AuditLog (EBOOK_DOWNLOAD) va ServerStatsTracker.) Tj\n");
         if (isFull) {
-            stream.append("/F2 11 Tf 0 -30 Td (2. NOI DUNG CHI TIET BAN DAY DU (FULL CONTENT)) Tj\n");
-            stream.append("/F1 10.5 Tf 0 -18 Td (- Chuong 1: Tong quan Kien truc Mang Khach/Chu (Client/Server) va Da luong Thread Pool.) Tj\n");
-            stream.append("0 -16 Td (- Chuong 2: Giao thuc TCP Persistent Connection va Quy tac chong Deadlock ObjectStream.) Tj\n");
-            stream.append("0 -16 Td (- Chuong 3: Ky thuat Khoa hat min (Fine-grained ReentrantLock) xu ly tranh chap dong thoi.) Tj\n");
-            stream.append("0 -16 Td (- Chuong 4: Tu dong kham pha dich vu LAN bang UDP Broadcast (DatagramSocket Port 8889).) Tj\n");
-            stream.append("0 -16 Td (- Chuong 5: Phat thanh thong bao toan truong qua UDP Multicast Group (224.0.0.100:9999).) Tj\n");
-            stream.append("0 -16 Td (- Chuong 6: Thuat toan Tim kiem mo (Fuzzy Search NFD + Levenshtein Distance <= 2).) Tj\n");
-            stream.append("0 -16 Td (- Chuong 7: Hang doi Dat truoc FIFO 48h, Canh bao 6h va Quy tac Xu phat 3-Strike.) Tj\n");
-            stream.append("0.05 0.45 0.15 rg /F2 11 Tf 0 -32 Td (>>> BAN DANG XEM TOAN BO NOI DUNG DAY DU CUA TAI LIEU NAY <<<) Tj\n");
+            stream.append("0.05 0.45 0.15 rg /F2 11 Tf 0 -34 Td (>>> BAN DANG XEM TOAN BO NOI DUNG DAY DU (7 TRANG) <<<) Tj\n");
         } else {
-            stream.append("/F2 11 Tf 0 -30 Td (2. NOI DUNG BAN XEM TRUOC (PREVIEW ONLY)) Tj\n");
-            stream.append("/F1 10.5 Tf 0 -18 Td (- Chuong 1: Tong quan Kien truc Mang Khach/Chu (Client/Server) [XEM TRUOC].) Tj\n");
-            stream.append("0 -16 Td (- Cac chuong 2 -> 7 da bi an do ban dang ket noi tu mang ben ngoai (Internet/Ngrok).) Tj\n");
-            stream.append("0.75 0.20 0.10 rg /F2 11 Tf 0 -32 Td (>>> VUI LONG KET NOI WI-FI/LAN TRUONG HOC DE TAI BAN FULL PDF <<<) Tj\n");
+            stream.append("0.75 0.20 0.10 rg /F2 11 Tf 0 -34 Td (>>> BAN XEM TRUOC GIOI HAN 5 TRANG - KET NOI LAN DE MO KHOA BAN FULL <<<) Tj\n");
+        }
+        stream.append("0.4 0.4 0.4 rg /F1 9 Tf 0 -220 Td (Trang 1 / ").append(totalPages)
+                .append(" - Generated by Remote School Library Management System) Tj\n");
+        stream.append("ET\n");
+        return stream.toString();
+    }
+
+    private static String buildChapterPageStream(String asciiTitle, String chapter, int page, int totalPages, boolean isFull) {
+        StringBuilder stream = new StringBuilder();
+        stream.append("0.92 0.95 0.99 rg 40 725 532 32 re f\n");
+        stream.append("0.75 0.80 0.88 RG 1 w 40 80 532 645 re S\n");
+        stream.append("BT\n");
+        stream.append("0.15 0.28 0.48 rg /F2 11 Tf 54 737 Td (").append(escapePdfText(asciiTitle))
+                .append(isFull ? " [FULL]" : " [PREVIEW]").append(") Tj\n");
+        stream.append("0 0 0 rg /F2 12 Tf 0 -46 Td (").append(escapePdfText(chapter)).append(") Tj\n");
+        stream.append("/F1 10.5 Tf 0 -24 Td (- Noi dung trinh bay nguyen ly hoat dong, giao thuc trao doi goi tin va vi du minh hoa.) Tj\n");
+        stream.append("0 -18 Td (- Ap dung trong he thong Quan ly Thu vien Truong hoc Tu xa (Java 17 Socket/UDP/Swing).) Tj\n");
+        if (!isFull && page == totalPages) {
+            stream.append("0.75 0.20 0.10 rg /F2 11 Tf 0 -36 Td (--- HET 5 TRANG XEM TRUOC: VUI LONG KET NOI LAN TRUONG HOC DE TAI BAN DAY DU ---) Tj\n");
+        }
+        stream.append("0.4 0.4 0.4 rg /F1 9 Tf 0 -460 Td (Trang ").append(page).append(" / ").append(totalPages)
+                .append(" - Remote School Library Management System) Tj\n");
+        stream.append("ET\n");
+        return stream.toString();
+    }
+
+    private static byte[] buildMultiPagePdf(List<String> pageStreams) {
+        int pageCount = pageStreams.size();
+        // Object layout: 1=Catalog, 2=Pages, 3=Font F1, 4=Font F2, sau đó mỗi trang có 2 object (Page, Content)
+        int totalObjects = 4 + pageCount * 2;
+        List<String> objects = new ArrayList<>(totalObjects);
+
+        StringBuilder kids = new StringBuilder();
+        for (int i = 0; i < pageCount; i++) {
+            if (i > 0) kids.append(' ');
+            kids.append(5 + i * 2).append(" 0 R");
         }
 
-        stream.append("0.4 0.4 0.4 rg /F1 9 Tf 0 -60 Td (Generated by Remote School Library Management System - Java 17 Standard Library) Tj\n");
-        stream.append("ET\n");
+        objects.add("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        objects.add("2 0 obj\n<< /Type /Pages /Count " + pageCount + " /Kids [" + kids + "] >>\nendobj\n");
+        objects.add("3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n");
+        objects.add("4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n");
 
-        byte[] streamBytes = stream.toString().getBytes(StandardCharsets.ISO_8859_1);
-
-        String obj1 = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
-        String obj2 = "2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n";
-        String obj3 = "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>\nendobj\n";
-        String obj4Header = "4 0 obj\n<< /Length " + streamBytes.length + " >>\nstream\n";
-        String obj4Footer = "\nendstream\nendobj\n";
-        String obj5 = "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n";
-        String obj6 = "6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n";
+        for (int i = 0; i < pageCount; i++) {
+            int pageObjId = 5 + i * 2;
+            int contentObjId = pageObjId + 1;
+            byte[] streamBytes = pageStreams.get(i).getBytes(StandardCharsets.ISO_8859_1);
+            String streamBody = new String(streamBytes, StandardCharsets.ISO_8859_1);
+            objects.add(pageObjId + " 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents "
+                    + contentObjId + " 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>\nendobj\n");
+            objects.add(contentObjId + " 0 obj\n<< /Length " + streamBytes.length + " >>\nstream\n"
+                    + streamBody + "\nendstream\nendobj\n");
+        }
 
         String header = "%PDF-1.4\n";
-        int off1 = header.length();
-        int off2 = off1 + obj1.length();
-        int off3 = off2 + obj2.length();
-        int off4 = off3 + obj3.length();
-        int off5 = off4 + obj4Header.length() + streamBytes.length + obj4Footer.length();
-        int off6 = off5 + obj5.length();
-        int xrefOffset = off6 + obj6.length();
+        StringBuilder pdf = new StringBuilder(header);
+        int[] offsets = new int[totalObjects];
+        for (int i = 0; i < totalObjects; i++) {
+            offsets[i] = pdf.length();
+            pdf.append(objects.get(i));
+        }
 
-        StringBuilder pdf = new StringBuilder();
-        pdf.append(header).append(obj1).append(obj2).append(obj3).append(obj4Header);
-        pdf.append(new String(streamBytes, StandardCharsets.ISO_8859_1));
-        pdf.append(obj4Footer).append(obj5).append(obj6);
-        pdf.append("xref\n0 7\n");
+        int xrefOffset = pdf.length();
+        pdf.append("xref\n0 ").append(totalObjects + 1).append("\n");
         pdf.append("0000000000 65535 f \n");
-        pdf.append(String.format(Locale.ROOT, "%010d 00000 n \n", off1));
-        pdf.append(String.format(Locale.ROOT, "%010d 00000 n \n", off2));
-        pdf.append(String.format(Locale.ROOT, "%010d 00000 n \n", off3));
-        pdf.append(String.format(Locale.ROOT, "%010d 00000 n \n", off4));
-        pdf.append(String.format(Locale.ROOT, "%010d 00000 n \n", off5));
-        pdf.append(String.format(Locale.ROOT, "%010d 00000 n \n", off6));
-        pdf.append("trailer\n<< /Size 7 /Root 1 0 R >>\n");
+        for (int off : offsets) {
+            pdf.append(String.format(Locale.ROOT, "%010d 00000 n \n", off));
+        }
+        pdf.append("trailer\n<< /Size ").append(totalObjects + 1).append(" /Root 1 0 R >>\n");
         pdf.append("startxref\n").append(xrefOffset).append("\n%%EOF\n");
-
         return pdf.toString().getBytes(StandardCharsets.ISO_8859_1);
     }
 

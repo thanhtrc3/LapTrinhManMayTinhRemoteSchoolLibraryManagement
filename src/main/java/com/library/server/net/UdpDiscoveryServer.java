@@ -80,7 +80,8 @@ public class UdpDiscoveryServer implements AutoCloseable {
                 if (!DISCOVERY_REQUEST.equals(message)) {
                     continue;
                 }
-                byte[] replyBytes = (RESPONSE_PREFIX + advertisedAddress).getBytes(StandardCharsets.UTF_8);
+                byte[] replyBytes = (RESPONSE_PREFIX + advertisedAddress + ":" + advertisedTcpPort)
+                        .getBytes(StandardCharsets.UTF_8);
                 DatagramPacket reply = new DatagramPacket(replyBytes, replyBytes.length,
                         request.getAddress(), request.getPort());
                 socket.send(reply);

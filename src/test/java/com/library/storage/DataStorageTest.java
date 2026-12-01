@@ -73,7 +73,7 @@ public class DataStorageTest {
     }
 
     @Test
-    void testEbookDownloadDistinction() {
+    void testEbookDownloadDistinction() throws IOException {
         byte[] fullPdf = storage.getEbookBytes(1, true);
         byte[] previewPdf = storage.getEbookBytes(1, false);
 
@@ -82,5 +82,23 @@ public class DataStorageTest {
         assertTrue(fullPdf.length > 0);
         assertTrue(previewPdf.length > 0);
         assertFalse(java.util.Arrays.equals(fullPdf, previewPdf), "Nội dung bản full và bản preview phải khác nhau");
+
+        // QA-03: xóa _preview.pdf trong khi 1.pdf (full) vẫn còn -> nhánh ngoài LAN không được fallback về bản full
+        Files.deleteIfExists(storage.getEbooksDir().resolve("1_preview.pdf"));
+        byte[] regeneratedPreview = storage.getEbookBytes(1, false);
+        String previewText = new String(regeneratedPreview, java.nio.charset.StandardCharsets.ISO_8859_1);
+        assertTrue(previewText.contains("BAN XEM TRUOC"), "Thiếu _preview.pdf phải sinh lại bản preview, không trả bản full");
+        assertTrue(previewText.contains("/Count 5"), "Bản preview phải có đúng 5 trang thật");
+    }
+
+    @Test
+    void testCorruptedDatFileFailsFastAndAtomicSaveLeavesNoTempFile() throws IOException {
+        // QA-01: ghi dữ liệu không để lại file .tmp
+        storage.saveBooks(storage.loadBooks());
+        assertFalse(Files.exists(tempDir.resolve("books.dat.tmp")));
+
+        // File bị hỏng phải ném IllegalStateException thay vì nuốt lỗi trả rỗng
+        Files.write(tempDir.resolve("books.dat"), new byte[]{0x01, 0x02, 0x03});
+        assertThrows(IllegalStateException.class, () -> storage.loadBooks());
     }
 }

@@ -180,6 +180,41 @@ public class BusinessBoundaryTest {
         assertFalse(unblocked.isBlocked());
     }
 
+    @Test
+    void testDuplicateBorrowDoesNotFulfillAssignedReservation() throws LibraryException {
+        // QA-05: nếu sinh viên đã mượn sách 1 mà đồng thời có phiếu giữ chỗ PENDING, gọi borrowBook phải báo lỗi và giữ nguyên PENDING
+        BorrowRecord active = service.borrowBook("sv001", 1, 14);
+        List<BookCopy> copies = storage.loadCopies();
+        BookCopy secondCopy = copies.stream()
+                .filter(c -> c.getBookId() == 1 && c.getStatus() == CopyStatus.AVAILABLE)
+                .findFirst().orElseThrow();
+        secondCopy.setStatus(CopyStatus.RESERVED);
+        storage.saveCopies(copies);
+
+        List<ReservationRecord> resList = storage.loadReservations();
+        resList.add(new ReservationRecord(999L, 1, "Lập trình mạng máy tính", "sv001", java.time.LocalDateTime.now(),
+                java.time.LocalDateTime.now().plusHours(48), ReservationStatus.PENDING, secondCopy.getCopyId()));
+        storage.saveReservations(resList);
+
+        assertThrows(LibraryException.class, () -> service.borrowBook("sv001", 1, 14));
+        ReservationRecord after = storage.loadReservations().stream()
+                .filter(r -> r.getId() == 999L).findFirst().orElseThrow();
+        assertEquals(ReservationStatus.PENDING, after.getStatus(), "Không được đánh dấu FULFILLED khi mượn thất bại");
+        assertNotNull(active);
+    }
+
+    @Test
+    void testDeleteBookBlockedWhenPendingReservationExists() throws LibraryException {
+        // QA-06: sách còn phiếu đặt trước PENDING chưa gán bản sao vẫn không được phép xóa
+        List<ReservationRecord> resList = storage.loadReservations();
+        resList.add(new ReservationRecord(888L, 2, "Cơ sở dữ liệu", "sv002", java.time.LocalDateTime.now(),
+                null, ReservationStatus.PENDING, null));
+        storage.saveReservations(resList);
+
+        LibraryException ex = assertThrows(LibraryException.class, () -> service.deleteBook(2));
+        assertEquals(ResponseStatus.ERROR, ex.getStatus());
+    }
+
     private void setOverdue(long borrowId, int daysLate) {
         List<BorrowRecord> borrows = storage.loadBorrows();
         BorrowRecord b = borrows.stream().filter(x -> x.getId() == borrowId).findFirst().orElseThrow();

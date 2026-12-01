@@ -127,6 +127,13 @@ public class LibrarianDashboard extends JFrame {
     private final JTable onlineClientsTable;
     private final JButton refreshStatsButton;
     private final javax.swing.Timer statsRefreshTimer;
+    private final javax.swing.Timer realtimeDebounceTimer;
+    private boolean pendingBooksRefresh;
+    private boolean pendingBorrowsRefresh;
+    private volatile boolean disconnectedState;
+    private final JPanel disconnectBanner;
+    private final JLabel disconnectBannerLabel;
+    private final JButton reconnectButton;
     private volatile long lastSentAnnouncementAtMs;
     private volatile ServerStats latestStats;
 
@@ -138,12 +145,25 @@ public class LibrarianDashboard extends JFrame {
         this.client = client;
         this.currentUser = currentUser;
         this.tabbedPane = new JTabbedPane();
-        this.realtimeListener = this::onRealtimeEvent;
+        this.realtimeListener = new RealtimeListener() {
+            @Override
+            public void onEvent(RealtimeEvent event) {
+                onRealtimeEvent(event);
+            }
 
-        // Header
+            @Override
+            public void onDisconnected(java.io.IOException cause) {
+                handleServerDisconnected(cause);
+            }
+        };
+
+        // Header & Disconnect banner
         this.executiveSummaryLabel = new JLabel();
         this.refreshAllButton = new JButton("Làm mới toàn bộ");
         this.logoutButton = new JButton("Đăng xuất");
+        this.disconnectBanner = new JPanel(new BorderLayout(8, 0));
+        this.disconnectBannerLabel = new JLabel("Mất kết nối tới Server — dữ liệu đang hiển thị có thể đã cũ.");
+        this.reconnectButton = new JButton("Kết nối lại");
 
         // Tab 1
         this.bookQuickFilterField = new JTextField(16);
@@ -207,10 +227,12 @@ public class LibrarianDashboard extends JFrame {
         this.onlineClientsTable = new JTable(onlineClientsTableModel);
         this.refreshStatsButton = new JButton("Làm mới");
         this.statsRefreshTimer = new javax.swing.Timer(2000, e -> {
-            if (!isAnyDialogOpen() && isDisplayable()) {
+            if (!isAnyDialogOpen() && isDisplayable() && !disconnectedState) {
                 loadServerStats();
             }
         });
+        this.realtimeDebounceTimer = new javax.swing.Timer(250, e -> executeDebouncedRealtimeRefresh());
+        this.realtimeDebounceTimer.setRepeats(false);
 
         initFrame();
         updateExecutiveHeader();
@@ -248,7 +270,15 @@ public class LibrarianDashboard extends JFrame {
         JLabel adminTitle = new JLabel("Thủ thư: " + currentUser.getFullName() + " (" + currentUser.getUsername() + ")");
         adminTitle.setFont(adminTitle.getFont().deriveFont(Font.BOLD, 12.5f));
         refreshAllButton.setToolTipText("Đồng bộ lại toàn bộ dữ liệu kho sách, mượn trả, tài khoản, nhật ký và thống kê Server");
-        refreshAllButton.addActionListener(e -> refreshAllTabs());
+        refreshAllButton.addActionListener(e -> {
+            if (client == null || !client.isConnected()) {
+                handleServerDisconnected(null);
+                showMessage("Mất kết nối tới Server. Vui lòng bấm \"Kết nối lại\" trên thanh cảnh báo hoặc đăng nhập lại.",
+                        "Mất kết nối", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+            refreshAllTabs();
+        });
         logoutButton.setToolTipText("Đăng xuất khỏi tài khoản Thủ thư và quay về màn hình đăng nhập");
         logoutButton.addActionListener(e -> onLogout());
 
@@ -260,24 +290,42 @@ public class LibrarianDashboard extends JFrame {
         headerBar.add(executiveSummaryLabel, BorderLayout.CENTER);
         headerBar.add(headerActions, BorderLayout.EAST);
 
+        disconnectBanner.setBackground(new Color(255, 235, 238));
+        disconnectBanner.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 0, 1, 0, COLOR_OVERDUE_BG),
+                BorderFactory.createEmptyBorder(5, 10, 5, 10)
+        ));
+        disconnectBannerLabel.setForeground(COLOR_OVERDUE_BG);
+        disconnectBannerLabel.setFont(disconnectBannerLabel.getFont().deriveFont(Font.BOLD, 12f));
+        reconnectButton.setToolTipText("Thử kết nối lại tới Server và tự động đăng nhập lại phiên hiện tại");
+        reconnectButton.addActionListener(e -> onReconnectClicked());
+        disconnectBanner.add(disconnectBannerLabel, BorderLayout.CENTER);
+        disconnectBanner.add(reconnectButton, BorderLayout.EAST);
+        disconnectBanner.setVisible(false);
+
+        JPanel topNorth = new JPanel(new BorderLayout());
+        topNorth.add(headerBar, BorderLayout.NORTH);
+        topNorth.add(disconnectBanner, BorderLayout.SOUTH);
+
         tabbedPane.addTab("1. Kho sách, Bản sao & Mã QR", buildBooksManagementTab());
         tabbedPane.addTab("2. Lưu thông: Mượn trả & Đặt trước", buildBorrowsManagementTab());
         tabbedPane.addTab("3. Sinh viên, Xử phạt & Nhật ký Audit", buildAccountsAndAuditTab());
         tabbedPane.addTab("4. Đài phát thanh & Giám sát Server", buildMonitorAndAnnounceTab());
 
         tabbedPane.addChangeListener(e -> {
-            if (!isAnyDialogOpen()) {
+            if (!isAnyDialogOpen() && !disconnectedState) {
                 refreshActiveTab();
             }
         });
 
-        add(headerBar, BorderLayout.NORTH);
+        add(topNorth, BorderLayout.NORTH);
         add(tabbedPane, BorderLayout.CENTER);
 
         addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosed(WindowEvent e) {
                 statsRefreshTimer.stop();
+                realtimeDebounceTimer.stop();
                 if (LibrarianDashboard.this.client != null) {
                     LibrarianDashboard.this.client.removeListener(realtimeListener);
                     LibrarianDashboard.this.client.close();
@@ -287,6 +335,14 @@ public class LibrarianDashboard extends JFrame {
     }
 
     private void updateExecutiveHeader() {
+        if (disconnectedState) {
+            executiveSummaryLabel.setText("   |   MẤT KẾT NỐI SERVER — bấm \"Kết nối lại\" để tiếp tục đồng bộ");
+            executiveSummaryLabel.setForeground(COLOR_OVERDUE_BG);
+            return;
+        }
+        Color defaultFg = UIManager.getColor("Label.foreground");
+        executiveSummaryLabel.setForeground(defaultFg != null ? defaultFg : Color.BLACK);
+
         int totalBooks = allLoadedBooks.size();
         int activeBorrows = 0;
         int overdueBorrows = 0;
@@ -310,9 +366,67 @@ public class LibrarianDashboard extends JFrame {
         ));
     }
 
+    private void handleServerDisconnected(java.io.IOException cause) {
+        SwingUtilities.invokeLater(() -> {
+            disconnectedState = true;
+            statsRefreshTimer.stop();
+            disconnectBanner.setVisible(true);
+            reconnectButton.setEnabled(true);
+            updateExecutiveHeader();
+            revalidate();
+            repaint();
+        });
+    }
+
+    private void onReconnectClicked() {
+        if (client == null) return;
+        reconnectButton.setEnabled(false);
+        disconnectBannerLabel.setText("Đang thử kết nối lại tới Server...");
+
+        new SwingWorker<Response, Void>() {
+            private Exception error;
+
+            @Override
+            protected Response doInBackground() {
+                try {
+                    return client.reconnectAndLogin();
+                } catch (Exception ex) {
+                    error = ex;
+                    return null;
+                }
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    Response resp = get();
+                    if (error == null && resp != null && resp.isOk()) {
+                        disconnectedState = false;
+                        disconnectBannerLabel.setText("Mất kết nối tới Server — dữ liệu đang hiển thị có thể đã cũ.");
+                        disconnectBanner.setVisible(false);
+                        statsRefreshTimer.start();
+                        updateExecutiveHeader();
+                        refreshAllTabs();
+                        revalidate();
+                        repaint();
+                        return;
+                    }
+                    String msg = error != null ? error.getMessage()
+                            : (resp != null && resp.getMessage() != null ? resp.getMessage() : "Không thể kết nối lại tới Server");
+                    disconnectBannerLabel.setText("Mất kết nối tới Server — " + msg);
+                    reconnectButton.setEnabled(true);
+                } catch (Exception ex) {
+                    disconnectBannerLabel.setText("Mất kết nối tới Server — " + ex.getMessage());
+                    reconnectButton.setEnabled(true);
+                }
+            }
+        }.execute();
+    }
+
     private void onLogout() {
         logoutButton.setEnabled(false);
         statsRefreshTimer.stop();
+        realtimeDebounceTimer.stop();
 
         new SwingWorker<Void, Void>() {
             @Override
@@ -358,12 +472,43 @@ public class LibrarianDashboard extends JFrame {
                 }
                 return;
             }
-            if (isAnyDialogOpen()) {
-                pendingRealtimeRefresh = true;
-                return;
+            if (type == EventType.BOOKS_CHANGED) {
+                scheduleRealtimeRefresh(true, false);
+            } else {
+                scheduleRealtimeRefresh(true, true);
             }
-            refreshAllTabs();
         });
+    }
+
+    private void scheduleRealtimeRefresh(boolean books, boolean borrows) {
+        if (books) pendingBooksRefresh = true;
+        if (borrows) pendingBorrowsRefresh = true;
+        if (isAnyDialogOpen()) {
+            pendingRealtimeRefresh = true;
+            return;
+        }
+        realtimeDebounceTimer.restart();
+    }
+
+    private void executeDebouncedRealtimeRefresh() {
+        if (isAnyDialogOpen()) {
+            pendingRealtimeRefresh = true;
+            return;
+        }
+        boolean doBooks = pendingBooksRefresh;
+        boolean doBorrows = pendingBorrowsRefresh;
+        pendingBooksRefresh = false;
+        pendingBorrowsRefresh = false;
+        if (client == null || !client.isConnected()) {
+            return;
+        }
+        if (doBooks) {
+            loadBooks();
+        }
+        if (doBorrows) {
+            loadAllBorrows();
+            loadUsersAndAudits();
+        }
     }
 
     public void refreshActiveTab() {
@@ -371,6 +516,12 @@ public class LibrarianDashboard extends JFrame {
     }
 
     public void refreshAllTabs() {
+        if (client == null || !client.isConnected()) {
+            if (client != null) {
+                handleServerDisconnected(null);
+            }
+            return;
+        }
         loadBooks();
         loadAllBorrows();
         loadUsersAndAudits();
@@ -380,7 +531,7 @@ public class LibrarianDashboard extends JFrame {
     private void flushPendingRealtimeRefresh() {
         if (pendingRealtimeRefresh && !isAnyDialogOpen()) {
             pendingRealtimeRefresh = false;
-            refreshAllTabs();
+            executeDebouncedRealtimeRefresh();
         }
     }
 
@@ -881,9 +1032,11 @@ public class LibrarianDashboard extends JFrame {
         final String category = dialog.getCategoryInput();
         final int year = dialog.getPublishYearInput();
         final int targetCopies = dialog.getCopiesInput();
+        final int originalTotalCopies = selected.getTotalCopies();
 
         new SwingWorker<Response, Void>() {
             private Exception error;
+            private String copyAdjustError;
 
             @Override
             protected Response doInBackground() {
@@ -895,8 +1048,8 @@ public class LibrarianDashboard extends JFrame {
                     payload.put("category", category);
                     payload.put("publishYear", year);
                     Response resp = client.send(CommandType.UPDATE_BOOK, payload);
-                    if (resp != null && resp.isOk()) {
-                        adjustCopiesToTarget(bookId, targetCopies);
+                    if (resp != null && resp.isOk() && targetCopies != originalTotalCopies) {
+                        copyAdjustError = adjustCopiesToTarget(bookId, targetCopies);
                     }
                     return resp;
                 } catch (Exception ex) {
@@ -918,6 +1071,9 @@ public class LibrarianDashboard extends JFrame {
                     if (!resp.isOk()) {
                         showMessage(resp.getMessage() != null ? resp.getMessage() : "Không thể sửa sách",
                                 "Lỗi sửa sách", JOptionPane.ERROR_MESSAGE);
+                    } else if (copyAdjustError != null) {
+                        showMessage("Đã cập nhật thông tin sách, nhưng chưa thể điều chỉnh số bản sao:\n" + copyAdjustError,
+                                "Thông báo điều chỉnh bản sao", JOptionPane.WARNING_MESSAGE);
                     }
                 } catch (Exception ignored) {
                 }

@@ -98,6 +98,13 @@ public class StudentDashboard extends JFrame {
     private boolean updatingCategoryCombo;
     private boolean syncingTableSelection;
     private final javax.swing.Timer liveSearchTimer;
+    private final javax.swing.Timer realtimeDebounceTimer;
+    private boolean pendingBooksRefresh;
+    private boolean pendingBorrowsRefresh;
+    private volatile boolean disconnectedState;
+    private final JPanel disconnectBanner;
+    private final JLabel disconnectBannerLabel;
+    private final JButton reconnectButton;
 
     // Tab 2: Sách đang mượn (trên) & Sách đặt trước (dưới)
     private final DefaultTableModel borrowsTableModel;
@@ -123,13 +130,26 @@ public class StudentDashboard extends JFrame {
         this.client = client;
         this.currentUser = currentUser;
         this.tabbedPane = new JTabbedPane();
-        this.realtimeListener = this::onRealtimeEvent;
+        this.realtimeListener = new RealtimeListener() {
+            @Override
+            public void onEvent(RealtimeEvent event) {
+                onRealtimeEvent(event);
+            }
+
+            @Override
+            public void onDisconnected(java.io.IOException cause) {
+                handleServerDisconnected(cause);
+            }
+        };
         this.multicastListener = new MulticastClientListener(this::onMulticastAnnouncement);
 
-        // Header
+        // Header & Disconnect banner
         this.studentSummaryLabel = new JLabel();
         this.refreshAllButton = new JButton("Làm mới toàn bộ");
         this.logoutButton = new JButton("Đăng xuất");
+        this.disconnectBanner = new JPanel(new BorderLayout(8, 0));
+        this.disconnectBannerLabel = new JLabel("Mất kết nối tới Server — dữ liệu đang hiển thị có thể đã cũ.");
+        this.reconnectButton = new JButton("Kết nối lại");
 
         // Tab 1: Tìm kiếm & Quét mã
         this.searchField = new JTextField(15);
@@ -175,6 +195,8 @@ public class StudentDashboard extends JFrame {
 
         this.liveSearchTimer = new javax.swing.Timer(250, e -> loadBooks(true));
         this.liveSearchTimer.setRepeats(false);
+        this.realtimeDebounceTimer = new javax.swing.Timer(250, e -> executeDebouncedRealtimeRefresh());
+        this.realtimeDebounceTimer.setRepeats(false);
 
         initFrame();
         updateHeaderSummary();
@@ -212,7 +234,15 @@ public class StudentDashboard extends JFrame {
         JLabel userTitle = new JLabel("Sinh viên: " + currentUser.getFullName() + " (" + currentUser.getUsername() + ")");
         userTitle.setFont(userTitle.getFont().deriveFont(Font.BOLD, 12.5f));
         refreshAllButton.setToolTipText("Đồng bộ lại toàn bộ danh mục sách, phiếu mượn, đặt trước và gợi ý từ Server");
-        refreshAllButton.addActionListener(e -> refreshAllTabs());
+        refreshAllButton.addActionListener(e -> {
+            if (client == null || !client.isConnected()) {
+                handleServerDisconnected(null);
+                showMessage("Mất kết nối tới Server. Vui lòng bấm \"Kết nối lại\" trên thanh cảnh báo hoặc đăng nhập lại.",
+                        "Mất kết nối", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+            refreshAllTabs();
+        });
         logoutButton.setToolTipText("Đăng xuất khỏi tài khoản hiện tại và quay về màn hình đăng nhập");
         logoutButton.addActionListener(e -> onLogout());
 
@@ -224,22 +254,40 @@ public class StudentDashboard extends JFrame {
         headerBar.add(studentSummaryLabel, BorderLayout.CENTER);
         headerBar.add(headerActions, BorderLayout.EAST);
 
+        disconnectBanner.setBackground(new Color(255, 235, 238));
+        disconnectBanner.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 0, 1, 0, COLOR_OVERDUE_BG),
+                BorderFactory.createEmptyBorder(5, 10, 5, 10)
+        ));
+        disconnectBannerLabel.setForeground(COLOR_OVERDUE_BG);
+        disconnectBannerLabel.setFont(disconnectBannerLabel.getFont().deriveFont(Font.BOLD, 12f));
+        reconnectButton.setToolTipText("Thử kết nối lại tới Server và tự động đăng nhập lại phiên hiện tại");
+        reconnectButton.addActionListener(e -> onReconnectClicked());
+        disconnectBanner.add(disconnectBannerLabel, BorderLayout.CENTER);
+        disconnectBanner.add(reconnectButton, BorderLayout.EAST);
+        disconnectBanner.setVisible(false);
+
+        JPanel topNorth = new JPanel(new BorderLayout());
+        topNorth.add(headerBar, BorderLayout.NORTH);
+        topNorth.add(disconnectBanner, BorderLayout.SOUTH);
+
         tabbedPane.addTab("1. Tra cứu, Quét mã & Gợi ý sách", buildCatalogAndRecommendationsTab());
         tabbedPane.addTab("2. Hồ sơ Mượn trả & Đặt trước của tôi", buildBorrowsAndReservationsTab());
 
         tabbedPane.addChangeListener(e -> {
-            if (!isAnyDialogOpen()) {
+            if (!isAnyDialogOpen() && !disconnectedState) {
                 refreshActiveTab();
             }
         });
 
-        add(headerBar, BorderLayout.NORTH);
+        add(topNorth, BorderLayout.NORTH);
         add(tabbedPane, BorderLayout.CENTER);
 
         addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosed(WindowEvent e) {
                 liveSearchTimer.stop();
+                realtimeDebounceTimer.stop();
                 multicastListener.stop();
                 if (StudentDashboard.this.client != null) {
                     StudentDashboard.this.client.removeListener(realtimeListener);
@@ -253,12 +301,14 @@ public class StudentDashboard extends JFrame {
         long activeCount = allLoadedMyBorrows.stream().filter(b -> b.getStatus() != BorrowStatus.RETURNED).count();
         long overdueCount = allLoadedMyBorrows.stream().filter(StudentDashboard::isBorrowOverdue).count();
         long pendingRes = currentReservations.stream().filter(r -> r.getStatus() == ReservationStatus.PENDING).count();
-        String statusText = currentUser.isBlocked() ? "ĐANG BỊ KHÓA MƯỢN" : "Bình thường";
+        String statusText = disconnectedState
+                ? "MẤT KẾT NỐI SERVER"
+                : (currentUser.isBlocked() ? "ĐANG BỊ KHÓA MƯỢN" : "Bình thường");
         studentSummaryLabel.setText(String.format(
                 "   |   Đang mượn: %d/%d cuốn   ·   Quá hạn: %d   ·   Đặt trước: %d   ·   Trạng thái: %s",
                 activeCount, Math.max(3, currentUser.getMaxBorrowQuota()), overdueCount, pendingRes, statusText
         ));
-        if (overdueCount > 0 || currentUser.isBlocked()) {
+        if (disconnectedState || overdueCount > 0 || currentUser.isBlocked()) {
             studentSummaryLabel.setForeground(COLOR_OVERDUE_BG);
         } else {
             Color defaultFg = UIManager.getColor("Label.foreground");
@@ -266,9 +316,71 @@ public class StudentDashboard extends JFrame {
         }
     }
 
+    private void handleServerDisconnected(java.io.IOException cause) {
+        SwingUtilities.invokeLater(() -> {
+            disconnectedState = true;
+            disconnectBanner.setVisible(true);
+            reconnectButton.setEnabled(true);
+            borrowButton.setEnabled(false);
+            reserveButton.setEnabled(false);
+            downloadEbookButton.setEnabled(false);
+            returnBookButton.setEnabled(false);
+            renewBookButton.setEnabled(false);
+            cancelReservationButton.setEnabled(false);
+            updateHeaderSummary();
+            revalidate();
+            repaint();
+        });
+    }
+
+    private void onReconnectClicked() {
+        if (client == null) return;
+        reconnectButton.setEnabled(false);
+        disconnectBannerLabel.setText("Đang thử kết nối lại tới Server...");
+
+        new SwingWorker<Response, Void>() {
+            private Exception error;
+
+            @Override
+            protected Response doInBackground() {
+                try {
+                    return client.reconnectAndLogin();
+                } catch (Exception ex) {
+                    error = ex;
+                    return null;
+                }
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    Response resp = get();
+                    if (error == null && resp != null && resp.isOk()) {
+                        disconnectedState = false;
+                        disconnectBannerLabel.setText("Mất kết nối tới Server — dữ liệu đang hiển thị có thể đã cũ.");
+                        disconnectBanner.setVisible(false);
+                        updateHeaderSummary();
+                        refreshAllTabs();
+                        revalidate();
+                        repaint();
+                        return;
+                    }
+                    String msg = error != null ? error.getMessage()
+                            : (resp != null && resp.getMessage() != null ? resp.getMessage() : "Không thể kết nối lại tới Server");
+                    disconnectBannerLabel.setText("Mất kết nối tới Server — " + msg);
+                    reconnectButton.setEnabled(true);
+                } catch (Exception ex) {
+                    disconnectBannerLabel.setText("Mất kết nối tới Server — " + ex.getMessage());
+                    reconnectButton.setEnabled(true);
+                }
+            }
+        }.execute();
+    }
+
     private void onLogout() {
         logoutButton.setEnabled(false);
         liveSearchTimer.stop();
+        realtimeDebounceTimer.stop();
         multicastListener.stop();
 
         new SwingWorker<Void, Void>() {
@@ -1706,24 +1818,17 @@ public class StudentDashboard extends JFrame {
         SwingUtilities.invokeLater(() -> {
             EventType type = event.getType();
             switch (type) {
-                case BOOKS_CHANGED, BORROW_CHANGED -> {
+                case BOOKS_CHANGED -> scheduleRealtimeRefresh(true, false);
+                case BORROW_CHANGED -> {
                     if (event.getData() instanceof User u && u.getUsername().equalsIgnoreCase(currentUser.getUsername())) {
                         currentUser.setBlocked(u.isBlocked());
                         currentUser.setViolationCount(u.getViolationCount());
                         updateHeaderSummary();
                     }
-                    if (!isAnyDialogOpen()) {
-                        refreshAllTabs();
-                    } else {
-                        pendingRealtimeRefresh = true;
-                    }
+                    scheduleRealtimeRefresh(true, true);
                 }
                 case RESERVATION_ALERT, HOLD_EXPIRING -> {
-                    if (!isAnyDialogOpen()) {
-                        refreshAllTabs();
-                    } else {
-                        pendingRealtimeRefresh = true;
-                    }
+                    scheduleRealtimeRefresh(true, true);
                     String msg = (event.getMessage() != null && !event.getMessage().isBlank())
                             ? event.getMessage()
                             : "Sách đặt trước của bạn có cập nhật mới!";
@@ -1771,11 +1876,48 @@ public class StudentDashboard extends JFrame {
         showMessage(display, "Thông báo toàn trường", JOptionPane.INFORMATION_MESSAGE);
     }
 
+    private void scheduleRealtimeRefresh(boolean books, boolean borrows) {
+        if (books) pendingBooksRefresh = true;
+        if (borrows) pendingBorrowsRefresh = true;
+        if (isAnyDialogOpen()) {
+            pendingRealtimeRefresh = true;
+            return;
+        }
+        realtimeDebounceTimer.restart();
+    }
+
+    private void executeDebouncedRealtimeRefresh() {
+        if (isAnyDialogOpen()) {
+            pendingRealtimeRefresh = true;
+            return;
+        }
+        boolean doBooks = pendingBooksRefresh;
+        boolean doBorrows = pendingBorrowsRefresh;
+        pendingBooksRefresh = false;
+        pendingBorrowsRefresh = false;
+        if (client == null || !client.isConnected()) {
+            return;
+        }
+        if (doBooks) {
+            loadBooks(false);
+        }
+        if (doBorrows) {
+            loadMyBorrows();
+            loadMyReservations();
+        }
+    }
+
     public void refreshActiveTab() {
         refreshAllTabs();
     }
 
     public void refreshAllTabs() {
+        if (client == null || !client.isConnected()) {
+            if (client != null) {
+                handleServerDisconnected(null);
+            }
+            return;
+        }
         loadBooks(false);
         loadMyBorrows();
         loadMyReservations();
@@ -1785,7 +1927,7 @@ public class StudentDashboard extends JFrame {
     private void flushPendingRealtimeRefresh() {
         if (pendingRealtimeRefresh && !isAnyDialogOpen()) {
             pendingRealtimeRefresh = false;
-            refreshAllTabs();
+            executeDebouncedRealtimeRefresh();
         }
     }
 

@@ -69,13 +69,13 @@ public class LibraryServer implements EventPublisher, AutoCloseable {
     }
 
     public LibraryServer(int tcpPort, LibraryService service) throws IOException {
-        this(tcpPort, service, UdpDiscoveryServer.DEFAULT_PORT, DEFAULT_TCP_PORT,
+        this(tcpPort, service, UdpDiscoveryServer.DEFAULT_PORT, tcpPort,
                 null, MulticastAnnouncementService.DEFAULT_GROUP, MulticastAnnouncementService.DEFAULT_PORT);
     }
 
     public LibraryServer(int tcpPort, LibraryService service, int udpPort, String advertisedAddress,
                          String multicastGroup, int multicastPort) throws IOException {
-        this(tcpPort, service, udpPort, DEFAULT_TCP_PORT, advertisedAddress, multicastGroup, multicastPort);
+        this(tcpPort, service, udpPort, tcpPort, advertisedAddress, multicastGroup, multicastPort);
     }
 
     public LibraryServer(int tcpPort, LibraryService service, int udpPort, int advertisedTcpPort,
@@ -85,7 +85,8 @@ public class LibraryServer implements EventPublisher, AutoCloseable {
         this.serverSocket = new ServerSocket();
         this.serverSocket.setReuseAddress(true);
         this.serverSocket.bind(new InetSocketAddress(tcpPort));
-        this.discoveryServer = new UdpDiscoveryServer(udpPort, advertisedTcpPort, advertisedAddress);
+        int effectiveAdvertisedPort = advertisedTcpPort > 0 ? advertisedTcpPort : getTcpPort();
+        this.discoveryServer = new UdpDiscoveryServer(udpPort, effectiveAdvertisedPort, advertisedAddress);
         this.multicastService = new MulticastAnnouncementService(multicastGroup, multicastPort, "LibraryServer");
         this.acceptThread = new Thread(this::acceptLoop, "tcp-accept-" + getTcpPort());
     }
