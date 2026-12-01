@@ -622,7 +622,12 @@ public class LibraryService {
     // ==========================================
 
     public byte[] getEbook(int bookId, boolean siteLocal) {
-        addAudit(AuditAction.EBOOK_DOWNLOAD, "Hệ thống", "Tải E-Book ID: " + bookId + " (siteLocal=" + siteLocal + ")");
+        return getEbook(bookId, siteLocal, "Hệ thống");
+    }
+
+    public byte[] getEbook(int bookId, boolean siteLocal, String actorUsername) {
+        String actor = (actorUsername == null || actorUsername.isBlank()) ? "Hệ thống" : actorUsername.trim();
+        addAudit(AuditAction.EBOOK_DOWNLOAD, actor, "Tải E-Book ID: " + bookId + " (siteLocal=" + siteLocal + ")");
         byte[] bytes = storage.getEbookBytes(bookId, siteLocal);
         publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, null, "Tải E-Book ID: " + bookId, null));
         return bytes;

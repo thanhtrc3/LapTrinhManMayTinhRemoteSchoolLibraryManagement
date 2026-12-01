@@ -187,13 +187,19 @@ public class ClientHandler implements Runnable {
             }
             case GET_MY_BORROWS -> ok("Phiếu mượn của tôi", service.getBorrowsByStudent(username));
             case GET_MY_RESERVATIONS -> ok("Phiếu đặt trước của tôi", service.getReservationsByStudent(username));
-            case GET_ALL_BORROWS -> ok("Tất cả phiếu mượn", service.getAllBorrows());
-            case GET_ALL_RESERVATIONS -> ok("Tất cả phiếu đặt trước", service.getAllReservations());
+            case GET_ALL_BORROWS -> {
+                requireLibrarian();
+                yield ok("Tất cả phiếu mượn", service.getAllBorrows());
+            }
+            case GET_ALL_RESERVATIONS -> {
+                requireLibrarian();
+                yield ok("Tất cả phiếu đặt trước", service.getAllReservations());
+            }
             case DOWNLOAD_EBOOK -> {
                 int bookId = requireInt(payload, "bookId");
                 boolean siteLocal = socket.getInetAddress().isSiteLocalAddress()
                         || socket.getInetAddress().isLoopbackAddress();
-                byte[] bytes = service.getEbook(bookId, siteLocal);
+                byte[] bytes = service.getEbook(bookId, siteLocal, username);
                 if (bytes == null || bytes.length == 0) {
                     throw new LibraryException(ResponseStatus.NOT_FOUND, "Không tìm thấy tệp E-Book cho sách ID: " + bookId);
                 }
@@ -248,7 +254,10 @@ public class ClientHandler implements Runnable {
                 server.announce(requireString(payload, "title"), requireString(payload, "content"));
                 yield ok("Đã phát thông báo", null);
             }
-            case GET_SERVER_STATS -> ok("Thống kê máy chủ", server.createStats());
+            case GET_SERVER_STATS -> {
+                requireLibrarian();
+                yield ok("Thống kê máy chủ", server.createStats());
+            }
             case QUICK_SCAN -> {
                 String barcode = requireString(payload, "barcode");
                 var copy = service.getCopyByBarcode(barcode);

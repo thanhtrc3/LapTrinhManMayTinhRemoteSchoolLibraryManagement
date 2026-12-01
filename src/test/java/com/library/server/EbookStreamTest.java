@@ -1,9 +1,9 @@
 package com.library.server;
 
+import com.library.common.model.AuditAction;
 import com.library.common.net.CommandType;
 import com.library.common.net.Response;
 import com.library.common.net.ResponseStatus;
-import com.library.common.net.ServerStats;
 import com.library.server.net.LibraryServer;
 import com.library.server.service.LibraryService;
 import com.library.server.storage.DataStorage;
@@ -22,7 +22,7 @@ class EbookStreamTest {
     Path tempDir;
 
     @Test
-    void downloadEbookOverTcpCountsBytesAndUsesFullForLoopback() throws Exception {
+    void downloadEbookOverTcpCountsBytesUsesFullForLoopbackAndLogsStudentActor() throws Exception {
         LibraryService service = new LibraryService(new DataStorage(tempDir));
         LibraryServer server = newServer(service);
         server.start();
@@ -30,8 +30,7 @@ class EbookStreamTest {
             assertEquals(ResponseStatus.OK,
                     client.send(CommandType.LOGIN, Map.of("username", "sv001", "password", "123")).getStatus());
 
-            Response before = client.send(CommandType.GET_SERVER_STATS, Map.of());
-            long bytesBefore = ((ServerStats) before.getData()).getTotalBytesSent();
+            long bytesBefore = server.createStats().getTotalBytesSent();
 
             Response download = client.send(CommandType.DOWNLOAD_EBOOK, Map.of("bookId", 1));
             assertEquals(ResponseStatus.OK, download.getStatus());
@@ -40,9 +39,13 @@ class EbookStreamTest {
             assertEquals("%PDF-1.4", new String(Arrays.copyOf(received, 8), StandardCharsets.ISO_8859_1));
             assertArrayEquals(service.getEbook(1, true), received);
 
-            Response after = client.send(CommandType.GET_SERVER_STATS, Map.of());
-            long bytesAfter = ((ServerStats) after.getData()).getTotalBytesSent();
+            long bytesAfter = server.createStats().getTotalBytesSent();
             assertTrue(bytesAfter > bytesBefore, "totalBytesSent phải tăng sau khi tải ebook");
+
+            assertTrue(service.getAuditLogs().stream()
+                    .anyMatch(log -> log.getAction() == AuditAction.EBOOK_DOWNLOAD
+                            && "sv001".equals(log.getActorUsername())),
+                    "AuditLog tải E-Book phải ghi đúng username sinh viên sv001");
         } finally {
             server.stop();
         }

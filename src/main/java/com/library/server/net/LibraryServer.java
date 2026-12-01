@@ -19,18 +19,33 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class LibraryServer implements EventPublisher, AutoCloseable {
     public static final int DEFAULT_TCP_PORT = 8888;
     public static final int THREAD_POOL_SIZE = 50;
+    public static final int MAX_CLIENT_THREADS = 200;
 
     private final ServerSocket serverSocket;
     private final LibraryService service;
     private final SessionRegistry registry = new SessionRegistry();
     private final ServerStatsTracker stats = new ServerStatsTracker();
-    private final ExecutorService clientPool = Executors.newFixedThreadPool(THREAD_POOL_SIZE);
+    // Dùng ThreadPoolExecutor co giãn (core=50, max=200) với SynchronousQueue để client thứ 51..200 không bị treo hàng đợi,
+    // đồng thời vẫn chặn cứng ở mức 200 kết nối đồng thời tránh tràn RAM.
+    private final ExecutorService clientPool = new ThreadPoolExecutor(
+            THREAD_POOL_SIZE,
+            MAX_CLIENT_THREADS,
+            60L, TimeUnit.SECONDS,
+            new SynchronousQueue<>(),
+            task -> {
+                Thread thread = new Thread(task, "library-client-worker");
+                thread.setDaemon(true);
+                return thread;
+            }
+    );
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2, task -> {
         Thread thread = new Thread(task, "library-scheduler");
         thread.setDaemon(true);
@@ -83,7 +98,7 @@ public class LibraryServer implements EventPublisher, AutoCloseable {
         scheduleTasks();
         acceptThread.start();
         System.out.println("[A2] TCP server listening on " + getTcpPort()
-                + " with fixed thread pool " + THREAD_POOL_SIZE);
+                + " with thread pool " + THREAD_POOL_SIZE + ".." + MAX_CLIENT_THREADS);
     }
 
     public void stop() {

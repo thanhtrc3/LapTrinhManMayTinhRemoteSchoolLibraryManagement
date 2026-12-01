@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -20,17 +22,22 @@ class ServerStatsTest {
     Path tempDir;
 
     @Test
-    void statsReportOnlineClientsPingAndSentBytes() throws Exception {
+    void statsReportOnlineClientsPingAndSentBytesAndEnforceLibrarianRole() throws Exception {
         LibraryServer server = newServer();
         server.start();
-        try (NetworkTestSupport.RawClient first = new NetworkTestSupport.RawClient(server.getTcpPort());
-             NetworkTestSupport.RawClient second = new NetworkTestSupport.RawClient(server.getTcpPort())) {
-            assertEquals(ResponseStatus.OK, first.send(CommandType.LOGIN,
-                    Map.of("username", "sv001", "password", "123")).getStatus());
-            assertEquals(ResponseStatus.OK, second.send(CommandType.LOGIN,
+        try (NetworkTestSupport.RawClient admin = new NetworkTestSupport.RawClient(server.getTcpPort());
+             NetworkTestSupport.RawClient student = new NetworkTestSupport.RawClient(server.getTcpPort())) {
+            assertEquals(ResponseStatus.OK, admin.send(CommandType.LOGIN,
+                    Map.of("username", "admin", "password", "admin123")).getStatus());
+            assertEquals(ResponseStatus.OK, student.send(CommandType.LOGIN,
                     Map.of("username", "sv002", "password", "123")).getStatus());
 
-            Response stats = first.send(CommandType.GET_SERVER_STATS, Map.of());
+            // Sinh viên không được phép gọi các lệnh quản trị toàn trường
+            assertEquals(ResponseStatus.UNAUTHORIZED, student.send(CommandType.GET_SERVER_STATS, Map.of()).getStatus());
+            assertEquals(ResponseStatus.UNAUTHORIZED, student.send(CommandType.GET_ALL_BORROWS, Map.of()).getStatus());
+            assertEquals(ResponseStatus.UNAUTHORIZED, student.send(CommandType.GET_ALL_RESERVATIONS, Map.of()).getStatus());
+
+            Response stats = admin.send(CommandType.GET_SERVER_STATS, Map.of());
             assertEquals(ResponseStatus.OK, stats.getStatus());
             assertTrue(stats.getData() instanceof ServerStats data);
             ServerStats snapshot = (ServerStats) stats.getData();
@@ -40,16 +47,40 @@ class ServerStatsTest {
             assertTrue(snapshot.getAvgPingMs() >= 0);
 
             for (int i = 0; i < 3; i++) {
-                assertEquals(ResponseStatus.OK, first.send(CommandType.PING, Map.of()).getStatus());
+                assertEquals(ResponseStatus.OK, student.send(CommandType.PING, Map.of()).getStatus());
             }
-            Response download = first.send(CommandType.DOWNLOAD_EBOOK, Map.of("bookId", 2));
+            Response download = student.send(CommandType.DOWNLOAD_EBOOK, Map.of("bookId", 2));
             assertEquals(ResponseStatus.OK, download.getStatus());
 
-            Response updated = first.send(CommandType.GET_SERVER_STATS, Map.of());
+            Response updated = admin.send(CommandType.GET_SERVER_STATS, Map.of());
             ServerStats after = (ServerStats) updated.getData();
             assertTrue(after.getTotalBytesSent() > snapshot.getTotalBytesSent());
             assertTrue(after.getAvgPingMs() >= 0);
         } finally {
+            server.stop();
+        }
+    }
+
+    @Test
+    void fiftyFirstClientConnectsWithoutTimeout() throws Exception {
+        LibraryServer server = newServer();
+        server.start();
+        List<NetworkTestSupport.RawClient> clients = new ArrayList<>();
+        try {
+            for (int i = 0; i < 51; i++) {
+                NetworkTestSupport.RawClient client = new NetworkTestSupport.RawClient(server.getTcpPort());
+                clients.add(client);
+                Response ping = client.send(CommandType.PING, Map.of());
+                assertEquals(ResponseStatus.OK, ping.getStatus(), "Client #" + (i + 1) + " phải phản hồi OK không bị timeout");
+            }
+            assertEquals(51, server.createStats().getOnlineClients());
+        } finally {
+            for (NetworkTestSupport.RawClient c : clients) {
+                try {
+                    c.close();
+                } catch (Exception ignored) {
+                }
+            }
             server.stop();
         }
     }
