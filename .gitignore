@@ -2,6 +2,7 @@
 bin/
 target/
 out/
+dist/
 *.class
 
 # IDE & Editor
