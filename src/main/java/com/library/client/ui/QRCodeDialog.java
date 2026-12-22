@@ -55,7 +55,7 @@ public class QRCodeDialog extends JDialog {
 
         // Cột trái: Khung vẽ ma trận QR 2D + Barcode 1D trực quan bằng Graphics2D (thuần JDK)
         JPanel matrixWrapper = new JPanel(new BorderLayout(4, 4));
-        matrixWrapper.setBorder(BorderFactory.createTitledBorder("Mã QR 2D & Barcode"));
+        matrixWrapper.setBorder(BorderFactory.createTitledBorder("Mã QR & Mã vạch"));
         QrMatrixPanel matrixPanel = new QrMatrixPanel(qrData);
         matrixWrapper.add(matrixPanel, BorderLayout.CENTER);
         JLabel copyBadge = new JLabel(copyId + "  (BC-" + copyId + ")", SwingConstants.CENTER);
@@ -64,7 +64,7 @@ public class QRCodeDialog extends JDialog {
 
         // Cột phải: Chuỗi dữ liệu QR (monospace) & hướng dẫn quét
         JPanel infoPanel = new JPanel(new BorderLayout(6, 6));
-        infoPanel.setBorder(BorderFactory.createTitledBorder("Dữ liệu định danh bản sao (qrData)"));
+        infoPanel.setBorder(BorderFactory.createTitledBorder("Dữ liệu định danh bản sao"));
 
         qrTextArea.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
         qrTextArea.setEditable(false);
@@ -79,9 +79,9 @@ public class QRCodeDialog extends JDialog {
         infoPanel.add(hintLabel, BorderLayout.SOUTH);
 
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 2));
-        JButton savePngButton = new JButton("Lưu ảnh QR (.png)");
-        savePngButton.setToolTipText("Kết xuất thẻ mã QR 2D ra tệp ảnh qr/" + copyId + ".png (hỗ trợ quét lại từ ảnh)");
-        JButton saveTxtButton = new JButton("Lưu thành .txt");
+        JButton savePngButton = new JButton("Lưu ảnh QR");
+        savePngButton.setToolTipText("Kết xuất thẻ mã QR ra tệp ảnh");
+        JButton saveTxtButton = new JButton("Lưu tệp văn bản");
         saveTxtButton.setToolTipText("Ghi dữ liệu mã QR ra tệp văn bản qr/" + copyId + ".txt");
         JButton closeButton = new JButton("Đóng");
         closeButton.setToolTipText("Đóng cửa sổ mã QR");

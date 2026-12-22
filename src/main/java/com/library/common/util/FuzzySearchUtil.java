@@ -145,4 +145,86 @@ public class FuzzySearchUtil {
 
         return false;
     }
+
+    /**
+     * Chấm điểm độ liên quan giữa keyword và các trường (số càng nhỏ càng khớp chính xác;
+     * ưu tiên trường đầu tiên là tựa sách, rồi đến tác giả/thể loại, cuối cùng mới đến khớp mờ Levenshtein).
+     */
+    public static int score(String keyword, String... fields) {
+        if (keyword == null || keyword.trim().isEmpty()) {
+            return 0;
+        }
+        String normKw = normalize(keyword);
+        if (normKw.isEmpty()) {
+            return 0;
+        }
+        if (fields == null || fields.length == 0) {
+            return Integer.MAX_VALUE;
+        }
+
+        String[] kwWords = normKw.split(" ");
+        int kwWordCount = kwWords.length;
+        int best = Integer.MAX_VALUE;
+
+        for (int fieldIdx = 0; fieldIdx < fields.length; fieldIdx++) {
+            String field = fields[fieldIdx];
+            if (field == null) continue;
+            String normField = normalize(field);
+            if (normField.isEmpty()) continue;
+
+            // Ưu tiên tựa sách (fieldIdx == 0) hơn tác giả/thể loại/ISBN
+            int fieldPenalty = (fieldIdx == 0) ? 0 : 10;
+
+            if (normField.equals(normKw)) {
+                best = Math.min(best, fieldPenalty);
+                continue;
+            }
+            if (normField.startsWith(normKw)) {
+                best = Math.min(best, 1 + fieldPenalty);
+                continue;
+            }
+            if (normField.contains(normKw)) {
+                best = Math.min(best, 2 + fieldPenalty);
+                continue;
+            }
+
+            String[] fieldWords = normField.split(" ");
+            for (String word : fieldWords) {
+                if (word.startsWith(normKw)) {
+                    best = Math.min(best, 3 + fieldPenalty);
+                } else {
+                    int maxDist = Math.min(2, Math.max(0, Math.min(normKw.length(), word.length()) - 1));
+                    if (maxDist > 0) {
+                        int d = levenshtein(normKw, word);
+                        if (d <= maxDist) {
+                            best = Math.min(best, 20 + d * 10 + fieldPenalty);
+                        }
+                    }
+                }
+            }
+
+            if (Math.min(normKw.length(), normField.length()) >= 3) {
+                int d = levenshtein(normKw, normField);
+                if (d <= 2) {
+                    best = Math.min(best, 18 + d * 10 + fieldPenalty);
+                }
+            }
+
+            if (kwWordCount > 1 && fieldWords.length >= kwWordCount) {
+                for (int i = 0; i <= fieldWords.length - kwWordCount; i++) {
+                    StringBuilder window = new StringBuilder();
+                    for (int j = 0; j < kwWordCount; j++) {
+                        if (j > 0) window.append(" ");
+                        window.append(fieldWords[i + j]);
+                    }
+                    int d = levenshtein(normKw, window.toString());
+                    if (d <= 2) {
+                        best = Math.min(best, 19 + d * 10 + fieldPenalty);
+                    }
+                }
+            }
+        }
+
+        return best;
+    }
 }

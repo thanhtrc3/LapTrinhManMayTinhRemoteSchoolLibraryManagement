@@ -31,5 +31,7 @@ public enum CommandType {
     QUICK_SCAN,
     GET_USERS,
     ADD_USER,
-    RESET_PASSWORD
+    RESET_PASSWORD,
+    CHANGE_PASSWORD,
+    FORGOT_PASSWORD
 }

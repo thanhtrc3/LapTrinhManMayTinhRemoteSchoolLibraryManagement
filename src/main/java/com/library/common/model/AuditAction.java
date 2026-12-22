@@ -7,5 +7,6 @@ public enum AuditAction {
     RESERVE,
     OVERDUE_STRIKE,
     UNBLOCK,
-    EBOOK_DOWNLOAD
+    EBOOK_DOWNLOAD,
+    PASSWORD_RESET_REQUEST
 }

@@ -59,6 +59,7 @@ public class StudentDashboard extends JFrame {
 
     // Header tổng quan
     private final JLabel studentSummaryLabel;
+    private final JButton changePasswordButton;
     private final JButton refreshAllButton;
     private final JButton logoutButton;
 
@@ -66,7 +67,6 @@ public class StudentDashboard extends JFrame {
     private final JTextField searchField;
     private final JComboBox<String> categoryCombo;
     private final JCheckBox onlyAvailableCheck;
-    private final JButton searchButton;
     private final JTextField quickScanField;
     private final JButton quickScanButton;
     private final JButton loadQrFileButton;
@@ -145,17 +145,17 @@ public class StudentDashboard extends JFrame {
 
         // Header & Disconnect banner
         this.studentSummaryLabel = new JLabel();
+        this.changePasswordButton = new JButton("Đổi mật khẩu");
         this.refreshAllButton = new JButton("Làm mới toàn bộ");
         this.logoutButton = new JButton("Đăng xuất");
         this.disconnectBanner = new JPanel(new BorderLayout(8, 0));
-        this.disconnectBannerLabel = new JLabel("Mất kết nối tới Server — dữ liệu đang hiển thị có thể đã cũ.");
+        this.disconnectBannerLabel = new JLabel("MẤT KẾT NỐI MẠNG — Hiện tại đang mất kết nối tới Server, mọi thao tác sẽ không được lưu!");
         this.reconnectButton = new JButton("Kết nối lại");
 
         // Tab 1: Tìm kiếm & Quét mã
         this.searchField = new JTextField(15);
         this.categoryCombo = new JComboBox<>(new String[]{ALL_CATEGORIES});
         this.onlyAvailableCheck = new JCheckBox("Chỉ sách còn");
-        this.searchButton = new JButton("Tìm");
         this.quickScanField = new JTextField(11);
         this.quickScanButton = new JButton("Quét mã");
         this.loadQrFileButton = new JButton("Quét ảnh/tệp QR");
@@ -173,7 +173,7 @@ public class StudentDashboard extends JFrame {
         this.borrowDaysSpinner = new JSpinner(new SpinnerNumberModel(14, 1, 30, 1));
         this.borrowButton = new JButton("Mượn sách");
         this.reserveButton = new JButton("Đặt trước");
-        this.downloadEbookButton = new JButton("Tải E-Book (PDF)");
+        this.downloadEbookButton = new JButton("Tải sách điện tử");
         this.ebookProgressBar = new JProgressBar(0, 100);
 
         this.recommendationReasonLabel = new JLabel("Gợi ý các đầu sách phù hợp mà bạn chưa mượn:");
@@ -184,9 +184,9 @@ public class StudentDashboard extends JFrame {
         this.borrowsTableModel = createNonEditableModel("Tựa sách", "Mã bản sao", "Ngày mượn", "Hạn trả", "Trạng thái", "Gia hạn");
         this.borrowsTable = new JTable(borrowsTableModel);
         this.borrowsEmptyStatusLabel = new JLabel("Bạn chưa mượn cuốn sách nào.");
-        this.showBorrowHistoryCheck = new JCheckBox("Hiện cả sách đã trả (Lịch sử mượn)");
+        this.showBorrowHistoryCheck = new JCheckBox("Hiện cả lịch sử sách đã trả");
         this.returnBookButton = new JButton("Trả sách");
-        this.renewBookButton = new JButton("Gia hạn (+7 ngày)");
+        this.renewBookButton = new JButton("Gia hạn thêm 7 ngày");
 
         this.reservationsTableModel = createNonEditableModel("Tựa sách", "Ngày đặt", "Hạn nhận", "Trạng thái");
         this.reservationsTable = new JTable(reservationsTableModel);
@@ -218,6 +218,22 @@ public class StudentDashboard extends JFrame {
         };
     }
 
+    private static <T extends Comparable<? super T>> int compareNullableDesc(T a, T b) {
+        if (a == null && b == null) return 0;
+        if (a == null) return 1;
+        if (b == null) return -1;
+        return b.compareTo(a);
+    }
+
+    private static void selectModelRow(JTable table, int modelRow) {
+        if (modelRow < 0 || modelRow >= table.getModel().getRowCount()) return;
+        int viewRow = table.convertRowIndexToView(modelRow);
+        if (viewRow >= 0 && viewRow < table.getRowCount()) {
+            table.setRowSelectionInterval(viewRow, viewRow);
+            table.scrollRectToVisible(table.getCellRect(viewRow, 0, true));
+        }
+    }
+
     private void initFrame() {
         setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
         setSize(900, 600);
@@ -243,10 +259,13 @@ public class StudentDashboard extends JFrame {
             }
             refreshAllTabs();
         });
+        changePasswordButton.setToolTipText("Đổi mật khẩu đăng nhập của tài khoản hiện tại");
+        changePasswordButton.addActionListener(e -> onOpenChangePassword());
         logoutButton.setToolTipText("Đăng xuất khỏi tài khoản hiện tại và quay về màn hình đăng nhập");
         logoutButton.addActionListener(e -> onLogout());
 
         JPanel headerActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        headerActions.add(changePasswordButton);
         headerActions.add(refreshAllButton);
         headerActions.add(logoutButton);
 
@@ -318,9 +337,14 @@ public class StudentDashboard extends JFrame {
 
     private void handleServerDisconnected(java.io.IOException cause) {
         SwingUtilities.invokeLater(() -> {
+            boolean firstDrop = !disconnectedState;
             disconnectedState = true;
+            disconnectBannerLabel.setText("MẤT KẾT NỐI MẠNG — Hiện tại đang mất kết nối tới Server, mọi thao tác sẽ không được lưu!");
             disconnectBanner.setVisible(true);
             reconnectButton.setEnabled(true);
+            changePasswordButton.setEnabled(false);
+            quickScanButton.setEnabled(false);
+            loadQrFileButton.setEnabled(false);
             borrowButton.setEnabled(false);
             reserveButton.setEnabled(false);
             downloadEbookButton.setEnabled(false);
@@ -330,7 +354,30 @@ public class StudentDashboard extends JFrame {
             updateHeaderSummary();
             revalidate();
             repaint();
+            if (firstDrop && isDisplayable() && !GraphicsEnvironment.isHeadless()) {
+                showMessage(
+                        "Hiện tại ứng dụng đang bị mất kết nối tới Server.\n"
+                                + "Các thao tác bạn thực hiện trong lúc mất mạng sẽ KHÔNG được lưu.\n"
+                                + "Vui lòng kiểm tra lại kết nối mạng và bấm \"Kết nối lại\" trên thanh cảnh báo phía trên.",
+                        "Mất kết nối mạng",
+                        JOptionPane.WARNING_MESSAGE
+                );
+            }
         });
+    }
+
+    private void onOpenChangePassword() {
+        if (disconnectedState || client == null || !client.isConnected()) {
+            handleServerDisconnected(null);
+            return;
+        }
+        openModalDialogs++;
+        try {
+            new ChangePasswordDialog(this, client, currentUser.getUsername()).setVisible(true);
+        } finally {
+            openModalDialogs = Math.max(0, openModalDialogs - 1);
+            flushPendingRealtimeRefresh();
+        }
     }
 
     private void onReconnectClicked() {
@@ -357,8 +404,11 @@ public class StudentDashboard extends JFrame {
                     Response resp = get();
                     if (error == null && resp != null && resp.isOk()) {
                         disconnectedState = false;
-                        disconnectBannerLabel.setText("Mất kết nối tới Server — dữ liệu đang hiển thị có thể đã cũ.");
+                        disconnectBannerLabel.setText("MẤT KẾT NỐI MẠNG — Hiện tại đang mất kết nối tới Server, mọi thao tác sẽ không được lưu!");
                         disconnectBanner.setVisible(false);
+                        changePasswordButton.setEnabled(true);
+                        quickScanButton.setEnabled(true);
+                        loadQrFileButton.setEnabled(true);
                         updateHeaderSummary();
                         refreshAllTabs();
                         revalidate();
@@ -418,7 +468,7 @@ public class StudentDashboard extends JFrame {
 
         // 1. Thanh công cụ Tìm kiếm & Quét mã hợp nhất
         JPanel topBar = new JPanel(new GridBagLayout());
-        topBar.setBorder(BorderFactory.createTitledBorder("Tìm kiếm gần đúng (hỗ trợ không dấu, sai chính tả) & Quét mã sách"));
+        topBar.setBorder(BorderFactory.createTitledBorder("Tìm kiếm & Quét mã sách"));
         GridBagConstraints gbc = new GridBagConstraints();
         gbc.insets = new Insets(2, 4, 2, 4);
         gbc.anchor = GridBagConstraints.WEST;
@@ -442,21 +492,17 @@ public class StudentDashboard extends JFrame {
         topBar.add(onlyAvailableCheck, gbc);
 
         gbc.gridx = 5;
-        searchButton.setToolTipText("Thực hiện tìm kiếm sách theo bộ lọc hiện tại");
-        topBar.add(searchButton, gbc);
-
-        gbc.gridx = 6;
         topBar.add(new JLabel(" | Mã QR/BC:"), gbc);
 
-        gbc.gridx = 7; gbc.weightx = 0.35; gbc.fill = GridBagConstraints.HORIZONTAL;
+        gbc.gridx = 6; gbc.weightx = 0.35; gbc.fill = GridBagConstraints.HORIZONTAL;
         quickScanField.setToolTipText("Quét barcode từ máy quét USB hoặc gõ mã bản sao (VD: BK01-C02, BC-BK01-C02) rồi nhấn Enter");
         topBar.add(quickScanField, gbc);
 
-        gbc.gridx = 8; gbc.weightx = 0; gbc.fill = GridBagConstraints.NONE;
+        gbc.gridx = 7; gbc.weightx = 0; gbc.fill = GridBagConstraints.NONE;
         quickScanButton.setToolTipText("Tra cứu nhanh bản sao theo mã barcode/QR và chọn dòng sách tương ứng");
         topBar.add(quickScanButton, gbc);
 
-        gbc.gridx = 9;
+        gbc.gridx = 8;
         loadQrFileButton.setToolTipText("Chọn ảnh mã QR (.png) hoặc tệp (.txt) từ thư mục qr/ để tự động giải mã và chọn sách");
         topBar.add(loadQrFileButton, gbc);
 
@@ -498,12 +544,12 @@ public class StudentDashboard extends JFrame {
         });
 
         JPanel catalogTablePanel = new JPanel(new BorderLayout(4, 2));
-        catalogTablePanel.setBorder(BorderFactory.createTitledBorder("Danh mục sách thư viện (Chọn 1 cuốn để xem chi tiết & mượn ở khung bên phải)"));
+        catalogTablePanel.setBorder(BorderFactory.createTitledBorder("Danh mục sách thư viện"));
         catalogTablePanel.add(catalogEmptyStatusLabel, BorderLayout.NORTH);
         catalogTablePanel.add(new JScrollPane(booksTable), BorderLayout.CENTER);
 
         JPanel recPanel = new JPanel(new BorderLayout(4, 2));
-        recPanel.setBorder(BorderFactory.createTitledBorder("Sách gợi ý cho bạn (Bấm chọn để mượn hoặc tải E-Book ngay)"));
+        recPanel.setBorder(BorderFactory.createTitledBorder("Sách gợi ý cho bạn"));
         recPanel.add(recommendationReasonLabel, BorderLayout.NORTH);
         recPanel.add(new JScrollPane(recommendationsTable), BorderLayout.CENTER);
 
@@ -521,10 +567,6 @@ public class StudentDashboard extends JFrame {
         mainSplit.setDividerLocation(605);
 
         // Sự kiện tìm kiếm & quét mã
-        searchButton.addActionListener(e -> {
-            liveSearchTimer.stop();
-            loadBooks(true);
-        });
         searchField.addActionListener(e -> {
             liveSearchTimer.stop();
             loadBooks(true);
@@ -592,7 +634,7 @@ public class StudentDashboard extends JFrame {
 
         // Cụm chọn số ngày mượn ngay trên khung thao tác
         JPanel daysRow = new JPanel(new BorderLayout(6, 2));
-        daysRow.add(new JLabel("Số ngày mượn (1–30):"), BorderLayout.WEST);
+        daysRow.add(new JLabel("Số ngày mượn:"), BorderLayout.WEST);
         borrowDaysSpinner.setToolTipText("Chọn số ngày muốn mượn sách (từ 1 đến 30 ngày, mặc định 14 ngày)");
         daysRow.add(borrowDaysSpinner, BorderLayout.EAST);
         gbc.gridy = 7;
@@ -636,6 +678,7 @@ public class StudentDashboard extends JFrame {
 
     private static void configureCatalogTable(JTable table) {
         table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        table.setAutoCreateRowSorter(true);
         table.setRowHeight(23);
         table.getTableHeader().setReorderingAllowed(false);
         table.getColumnModel().getColumn(0).setPreferredWidth(36);
@@ -687,11 +730,11 @@ public class StudentDashboard extends JFrame {
         detailAuthorLabel.setText("Tác giả: " + selected.getAuthor());
         detailCategoryYearLabel.setText("Thể loại: " + selected.getCategory() + " | Năm: " + selected.getPublishYear());
         detailStockLabel.setText("Kho bản sao: Còn " + selected.getAvailableCopies() + " / Tổng " + selected.getTotalCopies());
-        detailEbookLabel.setText("E-Book: " + (selected.isHasEbook() ? "Có sẵn (PDF)" : "Không có"));
+        detailEbookLabel.setText("Sách điện tử: " + (selected.isHasEbook() ? "Có sẵn" : "Không có"));
 
-        borrowButton.setEnabled(true);
-        reserveButton.setEnabled(selected.getAvailableCopies() <= 0);
-        downloadEbookButton.setEnabled(selected.isHasEbook());
+        borrowButton.setEnabled(!disconnectedState);
+        reserveButton.setEnabled(!disconnectedState && selected.getAvailableCopies() <= 0);
+        downloadEbookButton.setEnabled(!disconnectedState && selected.isHasEbook());
         ebookProgressBar.setValue(0);
         ebookProgressBar.setString(selected.isHasEbook() ? "Sẵn sàng tải E-Book" : "Sách không có E-Book");
     }
@@ -833,18 +876,14 @@ public class StudentDashboard extends JFrame {
             Color defaultFg = UIManager.getColor("Label.foreground");
             catalogEmptyStatusLabel.setForeground(defaultFg != null ? defaultFg : Color.BLACK);
         }
-        if (rowToSelect >= 0 && rowToSelect < booksTable.getRowCount()) {
-            booksTable.setRowSelectionInterval(rowToSelect, rowToSelect);
-            booksTable.scrollRectToVisible(booksTable.getCellRect(rowToSelect, 0, true));
-        }
+        selectModelRow(booksTable, rowToSelect);
         updateCatalogActionButtons();
     }
 
     private boolean selectBookRowQuietly(int bookId) {
         for (int i = 0; i < currentBooks.size(); i++) {
             if (currentBooks.get(i).getId() == bookId) {
-                booksTable.setRowSelectionInterval(i, i);
-                booksTable.scrollRectToVisible(booksTable.getCellRect(i, 0, true));
+                selectModelRow(booksTable, i);
                 return true;
             }
         }
@@ -945,7 +984,7 @@ public class StudentDashboard extends JFrame {
                             onlyAvailableCheck.setSelected(false);
                             loadBooksAndSelect(copy.getBookId());
                         }
-                        detailStockLabel.setText("Đã quét bản sao: " + copy.getCopyId() + " (" + copy.getStatus() + ")");
+                        detailStockLabel.setText("Đã quét bản sao: " + copy.getCopyId() + " - " + formatCopyStatusVi(copy.getStatus()));
                     } else {
                         showMessage(resp.getMessage() != null ? resp.getMessage() : ("Không tìm thấy sách với mã: " + scanCode),
                                 "Không tìm thấy mã", JOptionPane.WARNING_MESSAGE);
@@ -1310,6 +1349,7 @@ public class StudentDashboard extends JFrame {
 
         // Nửa trên: Sách đang mượn
         borrowsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        borrowsTable.setAutoCreateRowSorter(true);
         borrowsTable.setRowHeight(24);
         borrowsTable.getTableHeader().setReorderingAllowed(false);
 
@@ -1376,12 +1416,13 @@ public class StudentDashboard extends JFrame {
         borrowBottomBar.add(borrowActionPanel, BorderLayout.EAST);
 
         JPanel upperBorrowsPanel = new JPanel(new BorderLayout(4, 4));
-        upperBorrowsPanel.setBorder(BorderFactory.createTitledBorder("Sách đang mượn của tôi (Hạn mức tối đa 3 cuốn — Sách quá hạn được tô nền đỏ chữ trắng)"));
+        upperBorrowsPanel.setBorder(BorderFactory.createTitledBorder("Sách đang mượn của tôi"));
         upperBorrowsPanel.add(new JScrollPane(borrowsTable), BorderLayout.CENTER);
         upperBorrowsPanel.add(borrowBottomBar, BorderLayout.SOUTH);
 
         // Nửa dưới: Sách đặt trước
         reservationsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        reservationsTable.setAutoCreateRowSorter(true);
         reservationsTable.setRowHeight(24);
         reservationsTable.getTableHeader().setReorderingAllowed(false);
 
@@ -1434,7 +1475,7 @@ public class StudentDashboard extends JFrame {
         resBottomBar.add(resActionPanel, BorderLayout.EAST);
 
         JPanel lowerReservationsPanel = new JPanel(new BorderLayout(4, 4));
-        lowerReservationsPanel.setBorder(BorderFactory.createTitledBorder("Sách đặt trước & Giữ chỗ 48h (Ưu tiên người đặt sớm — Còn dưới 6 giờ nhận sách tô nền vàng)"));
+        lowerReservationsPanel.setBorder(BorderFactory.createTitledBorder("Sách đặt trước"));
         lowerReservationsPanel.add(new JScrollPane(reservationsTable), BorderLayout.CENTER);
         lowerReservationsPanel.add(resBottomBar, BorderLayout.SOUTH);
 
@@ -1465,7 +1506,7 @@ public class StudentDashboard extends JFrame {
 
     private void updateBorrowActionButtons() {
         BorrowRecord selected = getSelectedBorrow();
-        boolean isActive = selected != null && selected.getStatus() != BorrowStatus.RETURNED;
+        boolean isActive = !disconnectedState && selected != null && selected.getStatus() != BorrowStatus.RETURNED;
         returnBookButton.setEnabled(isActive);
         renewBookButton.setEnabled(isActive);
     }
@@ -1494,12 +1535,26 @@ public class StudentDashboard extends JFrame {
                     List<BorrowRecord> all = get();
                     allLoadedMyBorrows.clear();
                     allLoadedMyBorrows.addAll(all);
+                    allLoadedMyBorrows.sort((a, b) -> {
+                        int cmp = compareNullableDesc(a.getBorrowDate(), b.getBorrowDate());
+                        return cmp != 0 ? cmp : Long.compare(b.getId(), a.getId());
+                    });
                     populateBorrowsTable(allLoadedMyBorrows, prevBorrowId);
                     updateHeaderSummary();
                 } catch (Exception ignored) {
                 }
             }
         }.execute();
+    }
+
+    private static String formatCopyStatusVi(CopyStatus status) {
+        if (status == null) return "";
+        return switch (status) {
+            case AVAILABLE -> "Có sẵn";
+            case BORROWED -> "Đang mượn";
+            case RESERVED -> "Đang giữ chỗ";
+            case MAINTENANCE -> "Đang bảo trì";
+        };
     }
 
     private static String formatBorrowStatusVi(BorrowStatus status) {
@@ -1549,9 +1604,7 @@ public class StudentDashboard extends JFrame {
             borrowsEmptyStatusLabel.setText("Đang hiển thị " + currentBorrows.size() + " phiếu mượn.");
         }
 
-        if (rowToSelect >= 0 && rowToSelect < borrowsTable.getRowCount()) {
-            borrowsTable.setRowSelectionInterval(rowToSelect, rowToSelect);
-        }
+        selectModelRow(borrowsTable, rowToSelect);
         updateBorrowActionButtons();
     }
 
@@ -1676,7 +1729,7 @@ public class StudentDashboard extends JFrame {
 
     private void updateReservationActionButtons() {
         ReservationRecord selected = getSelectedReservation();
-        cancelReservationButton.setEnabled(selected != null && selected.getStatus() == ReservationStatus.PENDING);
+        cancelReservationButton.setEnabled(!disconnectedState && selected != null && selected.getStatus() == ReservationStatus.PENDING);
     }
 
     public void loadMyReservations() {
@@ -1725,9 +1778,15 @@ public class StudentDashboard extends JFrame {
         currentReservations.clear();
         reservationsTableModel.setRowCount(0);
 
+        List<ReservationRecord> sorted = new ArrayList<>(reservations);
+        sorted.sort((a, b) -> {
+            int cmp = compareNullableDesc(a.getReservationDate(), b.getReservationDate());
+            return cmp != 0 ? cmp : Long.compare(b.getId(), a.getId());
+        });
+
         int rowToSelect = -1;
-        for (int i = 0; i < reservations.size(); i++) {
-            ReservationRecord r = reservations.get(i);
+        for (int i = 0; i < sorted.size(); i++) {
+            ReservationRecord r = sorted.get(i);
             currentReservations.add(r);
             String resDateStr = r.getReservationDate() != null ? r.getReservationDate().format(DT_FORMATTER) : "—";
             String expDateStr = r.getExpiryDate() != null ? r.getExpiryDate().format(DT_FORMATTER) : "—";
@@ -1749,9 +1808,7 @@ public class StudentDashboard extends JFrame {
             reservationsEmptyStatusLabel.setText("Đang hiển thị " + currentReservations.size() + " yêu cầu đặt trước.");
         }
 
-        if (rowToSelect >= 0 && rowToSelect < reservationsTable.getRowCount()) {
-            reservationsTable.setRowSelectionInterval(rowToSelect, rowToSelect);
-        }
+        selectModelRow(reservationsTable, rowToSelect);
         updateReservationActionButtons();
     }
 

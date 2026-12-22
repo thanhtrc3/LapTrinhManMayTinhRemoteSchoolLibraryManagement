@@ -28,6 +28,7 @@ public class LoginFrame extends JFrame {
     private final JPasswordField passwordField;
     private final JLabel statusLabel;
     private final JButton loginButton;
+    private final JButton forgotPasswordButton;
     private final JButton pingButton;
     private final JButton discoverButton;
     private final JButton settingsButton;
@@ -45,6 +46,7 @@ public class LoginFrame extends JFrame {
         this.passwordField = new JPasswordField(20);
         this.statusLabel = new JLabel("Chưa kiểm tra kết nối");
         this.loginButton = new JButton("Đăng nhập");
+        this.forgotPasswordButton = new JButton("Quên mật khẩu?");
         this.pingButton = new JButton("Kiểm tra kết nối");
         this.discoverButton = new JButton("Tự tìm Server trong LAN");
         this.settingsButton = new JButton("Cài đặt");
@@ -69,7 +71,7 @@ public class LoginFrame extends JFrame {
         headerPanel.setBorder(BorderFactory.createEmptyBorder(0, 4, 4, 4));
         JLabel titleLabel = new JLabel("HỆ THỐNG QUẢN LÝ MƯỢN/TRẢ SÁCH THƯ VIỆN TRƯỜNG HỌC");
         titleLabel.setFont(titleLabel.getFont().deriveFont(Font.BOLD, 13f));
-        JLabel subLabel = new JLabel("Đăng nhập bằng tài khoản Sinh viên (VD: sv001) hoặc Thủ thư (admin)");
+        JLabel subLabel = new JLabel("Đăng nhập bằng tài khoản Sinh viên hoặc Thủ thư");
         headerPanel.add(titleLabel, BorderLayout.NORTH);
         headerPanel.add(subLabel, BorderLayout.SOUTH);
 
@@ -89,7 +91,7 @@ public class LoginFrame extends JFrame {
         gbc.gridx = 1;
         gbc.weightx = 1.0;
         gbc.fill = GridBagConstraints.HORIZONTAL;
-        usernameField.setToolTipText("Nhập mã sinh viên (sv001, sv002...) hoặc tài khoản thủ thư (admin)");
+        usernameField.setToolTipText("Nhập tên đăng nhập (mã sinh viên hoặc tài khoản thủ thư)");
         authPanel.add(usernameField, gbc);
 
         gbc.gridx = 0;
@@ -107,15 +109,19 @@ public class LoginFrame extends JFrame {
         gbc.gridx = 1;
         gbc.gridy = 2;
         gbc.weightx = 1.0;
-        gbc.fill = GridBagConstraints.NONE;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
         gbc.anchor = GridBagConstraints.EAST;
-        loginButton.setPreferredSize(new Dimension(140, 28));
+        JPanel authActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        forgotPasswordButton.setToolTipText("Gửi yêu cầu cấp lại mật khẩu bằng MSSV/tài khoản và vai trò");
+        loginButton.setPreferredSize(new Dimension(120, 28));
         loginButton.setToolTipText("Đăng nhập vào hệ thống thư viện");
-        authPanel.add(loginButton, gbc);
+        authActions.add(forgotPasswordButton);
+        authActions.add(loginButton);
+        authPanel.add(authActions, gbc);
 
         // Khối 2: Kết nối máy chủ (gộp Host + Port trên cùng 1 dòng + thanh công cụ mạng)
         JPanel netPanel = new JPanel(new GridBagLayout());
-        netPanel.setBorder(BorderFactory.createTitledBorder("2. Kết nối Máy chủ (TCP / UDP LAN)"));
+        netPanel.setBorder(BorderFactory.createTitledBorder("2. Kết nối máy chủ"));
         GridBagConstraints ngbc = new GridBagConstraints();
         ngbc.insets = new Insets(4, 6, 4, 6);
         ngbc.anchor = GridBagConstraints.WEST;
@@ -124,7 +130,7 @@ public class LoginFrame extends JFrame {
         ngbc.gridy = 0;
         ngbc.weightx = 0;
         ngbc.fill = GridBagConstraints.NONE;
-        netPanel.add(new JLabel("Host (IP):"), ngbc);
+        netPanel.add(new JLabel("Máy chủ:"), ngbc);
 
         ngbc.gridx = 1;
         ngbc.weightx = 1.0;
@@ -135,7 +141,7 @@ public class LoginFrame extends JFrame {
         ngbc.gridx = 2;
         ngbc.weightx = 0;
         ngbc.fill = GridBagConstraints.NONE;
-        netPanel.add(new JLabel("Port:"), ngbc);
+        netPanel.add(new JLabel("Cổng:"), ngbc);
 
         ngbc.gridx = 3;
         ngbc.weightx = 0.35;
@@ -170,6 +176,7 @@ public class LoginFrame extends JFrame {
         netPanel.add(netActions, ngbc);
 
         loginButton.addActionListener(e -> onLogin());
+        forgotPasswordButton.addActionListener(e -> onForgotPassword());
         pingButton.addActionListener(e -> onPingTest());
         discoverButton.addActionListener(e -> onDiscoverLan());
         settingsButton.addActionListener(e -> onOpenSettings());
@@ -265,6 +272,7 @@ public class LoginFrame extends JFrame {
 
     private void setControlsEnabled(boolean enabled) {
         loginButton.setEnabled(enabled);
+        forgotPasswordButton.setEnabled(enabled);
         pingButton.setEnabled(enabled);
         discoverButton.setEnabled(enabled);
         settingsButton.setEnabled(enabled);
@@ -377,6 +385,105 @@ public class LoginFrame extends JFrame {
             hostField.setText(config.getHost());
             portField.setText(String.valueOf(config.getPort()));
         }
+    }
+
+    private void onForgotPassword() {
+        if (!validateHostAndPortOrNotify()) {
+            return;
+        }
+        JTextField userInput = new JTextField(18);
+        userInput.setText(usernameField.getText() == null ? "" : usernameField.getText().trim());
+        JComboBox<String> roleCombo = new JComboBox<>(new String[]{"Sinh viên", "Thủ thư"});
+
+        JPanel panel = new JPanel(new GridBagLayout());
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(5, 5, 5, 5);
+        gbc.anchor = GridBagConstraints.WEST;
+
+        gbc.gridx = 0; gbc.gridy = 0;
+        panel.add(new JLabel("MSSV / Tài khoản:"), gbc);
+        gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; gbc.weightx = 1.0;
+        panel.add(userInput, gbc);
+
+        gbc.gridx = 0; gbc.gridy = 1; gbc.fill = GridBagConstraints.NONE; gbc.weightx = 0;
+        panel.add(new JLabel("Vai trò:"), gbc);
+        gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; gbc.weightx = 1.0;
+        panel.add(roleCombo, gbc);
+
+        int option = JOptionPane.showConfirmDialog(
+                this,
+                panel,
+                "Quên mật khẩu",
+                JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE
+        );
+        if (option != JOptionPane.OK_OPTION) {
+            return;
+        }
+
+        String targetUsername = userInput.getText() == null ? "" : userInput.getText().trim();
+        if (targetUsername.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "Vui lòng nhập MSSV / Tài khoản.", "Thiếu thông tin", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        Role selectedRole = roleCombo.getSelectedIndex() == 1 ? Role.LIBRARIAN : Role.STUDENT;
+        String host = resolveCurrentHost();
+        int port = resolveCurrentPort();
+
+        setControlsEnabled(false);
+        resetStatusLabel("Đang gửi yêu cầu cấp lại mật khẩu...");
+
+        new SwingWorker<Response, Void>() {
+            private Exception error;
+
+            @Override
+            protected Response doInBackground() {
+                try {
+                    return LibraryClient.requestPasswordReset(host, port, targetUsername, selectedRole);
+                } catch (Exception ex) {
+                    error = ex;
+                    return null;
+                }
+            }
+
+            @Override
+            protected void done() {
+                setControlsEnabled(true);
+                try {
+                    Response resp = get();
+                    if (error != null || resp == null) {
+                        updatePingStatus(false, host, port);
+                        JOptionPane.showMessageDialog(
+                                LoginFrame.this,
+                                "Không kết nối được tới Server (" + host + ":" + port + "): "
+                                        + (error != null ? error.getMessage() : "Không có phản hồi"),
+                                "Lỗi kết nối",
+                                JOptionPane.ERROR_MESSAGE
+                        );
+                        return;
+                    }
+                    updatePingStatus(true, host, port);
+                    if (resp.isOk()) {
+                        JOptionPane.showMessageDialog(
+                                LoginFrame.this,
+                                resp.getMessage(),
+                                "Đã gửi yêu cầu",
+                                JOptionPane.INFORMATION_MESSAGE
+                        );
+                    } else {
+                        JOptionPane.showMessageDialog(
+                                LoginFrame.this,
+                                resp.getMessage() != null ? resp.getMessage() : "Không tìm thấy tài khoản",
+                                "Không hợp lệ",
+                                JOptionPane.WARNING_MESSAGE
+                        );
+                    }
+                } catch (Exception ex) {
+                    updatePingStatus(false, host, port);
+                    JOptionPane.showMessageDialog(LoginFrame.this, "Lỗi: " + ex.getMessage(), "Lỗi", JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        }.execute();
     }
 
     private void onLogin() {

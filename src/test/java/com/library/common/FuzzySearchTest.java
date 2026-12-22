@@ -76,4 +76,12 @@ public class FuzzySearchTest {
         // Không khớp trường nào
         assertFalse(FuzzySearchUtil.matches("kinh te", title, author, category));
     }
+
+    @Test
+    @DisplayName("Case 7: Xếp hạng ưu tiên khớp chính xác/tiền tố trước khớp mờ")
+    void testRelevanceRanking() {
+        int exactPrefix = FuzzySearchUtil.score("tcp", "TCP/IP căn bản", "Hoàng Văn Nam", "Mạng máy tính");
+        int fuzzyLap = FuzzySearchUtil.score("tcp", "Java căn bản", "Nguyễn Văn Hùng", "Lập trình");
+        assertTrue(exactPrefix < fuzzyLap, "Sách chứa 'TCP' phải xếp trên sách chỉ khớp mờ 'Lập'");
+    }
 }

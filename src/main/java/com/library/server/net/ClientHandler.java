@@ -154,6 +154,19 @@ public class ClientHandler implements Runnable {
             return ok("PONG", System.currentTimeMillis());
         }
 
+        if (command == CommandType.FORGOT_PASSWORD) {
+            String targetUser = requireString(payload, "username");
+            String roleStr = requireString(payload, "role");
+            Role role;
+            try {
+                role = Role.valueOf(roleStr.toUpperCase());
+            } catch (IllegalArgumentException e) {
+                throw new LibraryException(ResponseStatus.ERROR, "Vai trò không hợp lệ: " + roleStr);
+            }
+            String replyMsg = service.requestPasswordReset(targetUser, role);
+            return ok(replyMsg, null);
+        }
+
         if (username == null) {
             throw new LibraryException(ResponseStatus.UNAUTHORIZED, "Vui lòng đăng nhập trước khi gửi lệnh này");
         }
@@ -293,6 +306,14 @@ public class ClientHandler implements Runnable {
                 requireLibrarian();
                 yield ok("Đã đặt lại mật khẩu", service.resetPassword(
                         requireString(payload, "username"), requireString(payload, "password")));
+            }
+            case CHANGE_PASSWORD -> {
+                User updated = service.changePassword(
+                        username,
+                        requireString(payload, "oldPassword"),
+                        requireString(payload, "newPassword"));
+                sessionUser = updated;
+                yield ok("Đổi mật khẩu thành công", null);
             }
             default -> throw new LibraryException(ResponseStatus.ERROR, "Lệnh chưa được hỗ trợ: " + command);
         };

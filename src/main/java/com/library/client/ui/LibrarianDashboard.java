@@ -8,6 +8,7 @@ import com.library.common.net.EventType;
 import com.library.common.net.RealtimeEvent;
 import com.library.common.net.Response;
 import com.library.common.net.ServerStats;
+import com.library.common.util.FuzzySearchUtil;
 
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
@@ -54,6 +55,7 @@ public class LibrarianDashboard extends JFrame {
 
     // Header tổng quan toàn trường
     private final JLabel executiveSummaryLabel;
+    private final JButton changePasswordButton;
     private final JButton refreshAllButton;
     private final JButton logoutButton;
 
@@ -109,10 +111,18 @@ public class LibrarianDashboard extends JFrame {
     private final JComboBox<String> auditActionFilterCombo;
     private final DefaultTableModel auditTableModel;
     private final JTable auditTable;
+    private final DefaultTableModel resetRequestsTableModel;
+    private final JTable resetRequestsTable;
+    private final JTextField quickResetPasswordField;
+    private final JButton quickResetPasswordButton;
+    private final JButton dismissResetRequestButton;
 
     private final List<User> allLoadedStudents = new ArrayList<>();
     private final List<User> currentStudents = new ArrayList<>();
     private final List<AuditLog> allLoadedAudits = new ArrayList<>();
+    private final List<AuditLog> pendingResetRequests = new ArrayList<>();
+    private final Set<String> pendingResetUsernames = new HashSet<>();
+    private final Set<Long> dismissedResetRequestIds = new HashSet<>();
 
     // Tab 4: Giám sát & Loa thông báo (Task B9)
     private final JTextField announceTitleField;
@@ -159,10 +169,11 @@ public class LibrarianDashboard extends JFrame {
 
         // Header & Disconnect banner
         this.executiveSummaryLabel = new JLabel();
+        this.changePasswordButton = new JButton("Đổi mật khẩu");
         this.refreshAllButton = new JButton("Làm mới toàn bộ");
         this.logoutButton = new JButton("Đăng xuất");
         this.disconnectBanner = new JPanel(new BorderLayout(8, 0));
-        this.disconnectBannerLabel = new JLabel("Mất kết nối tới Server — dữ liệu đang hiển thị có thể đã cũ.");
+        this.disconnectBannerLabel = new JLabel("MẤT KẾT NỐI MẠNG — Hiện tại đang mất kết nối tới Server, mọi thao tác sẽ không được lưu!");
         this.reconnectButton = new JButton("Kết nối lại");
 
         // Tab 1
@@ -170,7 +181,7 @@ public class LibrarianDashboard extends JFrame {
         this.booksTableModel = createNonEditableModel("ID", "Tựa", "Tác giả", "Thể loại", "Năm", "Tổng", "Còn");
         this.booksTable = new JTable(booksTableModel);
 
-        this.copiesTableModel = createNonEditableModel("Mã bản sao (copyId)", "Barcode", "Trạng thái (status)");
+        this.copiesTableModel = createNonEditableModel("Mã bản sao", "Mã vạch", "Trạng thái");
         this.copiesTable = new JTable(copiesTableModel);
 
         this.addBookButton = new JButton("Thêm");
@@ -180,7 +191,7 @@ public class LibrarianDashboard extends JFrame {
         this.addOneCopyButton = new JButton("+1 Bản sao");
         this.removeOneCopyButton = new JButton("-1 Bản sao");
         this.viewQrButton = new JButton("Xem QR");
-        this.saveInlineQrButton = new JButton("Xuất QR (.png/.txt)");
+        this.saveInlineQrButton = new JButton("Xuất mã QR");
         this.refreshBooksButton = new JButton("Làm mới");
         this.inlineQrMatrixHolder = new JPanel(new BorderLayout());
         this.inlineQrTextArea = new JTextArea(3, 18);
@@ -195,8 +206,8 @@ public class LibrarianDashboard extends JFrame {
         this.allBorrowsTableModel = createNonEditableModel("MSSV", "Tựa", "Mã bản sao", "Mượn", "Hạn", "Trả", "Trạng thái");
         this.allBorrowsTable = new JTable(allBorrowsTableModel);
         this.refreshAllBorrowsButton = new JButton("Làm mới");
-        this.recallBorrowButton = new JButton("Thu hồi (Trả)");
-        this.allReservationsTableModel = createNonEditableModel("Mã", "MSSV", "Tựa sách", "Ngày đặt", "Hạn nhận (48h)", "Bản sao giữ", "Trạng thái");
+        this.recallBorrowButton = new JButton("Thu hồi sách");
+        this.allReservationsTableModel = createNonEditableModel("Mã", "MSSV", "Tựa sách", "Ngày đặt", "Hạn nhận", "Bản sao giữ", "Trạng thái");
         this.allReservationsTable = new JTable(allReservationsTableModel);
 
         // Tab 3
@@ -209,10 +220,23 @@ public class LibrarianDashboard extends JFrame {
         this.unblockUserButton = new JButton("Mở khóa vi phạm");
         this.refreshUsersAuditButton = new JButton("Làm mới");
         this.auditActionFilterCombo = new JComboBox<>(new String[]{
-                "Tất cả hành động", "BORROW", "RETURN", "RENEW", "RESERVE", "OVERDUE_STRIKE", "UNBLOCK", "EBOOK_DOWNLOAD"
+                "Tất cả hành động",
+                "Mượn sách",
+                "Trả sách",
+                "Gia hạn",
+                "Đặt trước",
+                "Vi phạm quá hạn",
+                "Mở khóa tài khoản",
+                "Tải sách điện tử",
+                "Yêu cầu cấp lại mật khẩu"
         });
         this.auditTableModel = createNonEditableModel("Thời gian", "Hành động", "Người dùng", "Chi tiết");
         this.auditTable = new JTable(auditTableModel);
+        this.resetRequestsTableModel = createNonEditableModel("Thời gian", "Tài khoản", "Nội dung");
+        this.resetRequestsTable = new JTable(resetRequestsTableModel);
+        this.quickResetPasswordField = new JTextField(10);
+        this.quickResetPasswordButton = new JButton("Đặt lại MK");
+        this.dismissResetRequestButton = new JButton("Bỏ qua");
 
         // Tab 4
         this.announceTitleField = new JTextField(24);
@@ -222,8 +246,8 @@ public class LibrarianDashboard extends JFrame {
         this.presetOverdueButton = new JButton("Mẫu: Nhắc quá hạn");
         this.presetNewBooksButton = new JButton("Mẫu: Sách mới");
         this.announceHistoryModel = new DefaultListModel<>();
-        this.serverStatsLabel = new JLabel("Online: 0 · Ping TB: 0 ms · Đã gửi: 0 KB");
-        this.onlineClientsTableModel = createNonEditableModel("STT", "Địa chỉ Client (IP:port)");
+        this.serverStatsLabel = new JLabel("Đang kết nối: 0 · Độ trễ TB: 0 ms · Đã gửi: 0 KB");
+        this.onlineClientsTableModel = createNonEditableModel("STT", "Địa chỉ kết nối");
         this.onlineClientsTable = new JTable(onlineClientsTableModel);
         this.refreshStatsButton = new JButton("Làm mới");
         this.statsRefreshTimer = new javax.swing.Timer(2000, e -> {
@@ -254,6 +278,21 @@ public class LibrarianDashboard extends JFrame {
         };
     }
 
+    private static <T extends Comparable<? super T>> int compareNullableDesc(T a, T b) {
+        if (a == null && b == null) return 0;
+        if (a == null) return 1;
+        if (b == null) return -1;
+        return b.compareTo(a);
+    }
+
+    private static void selectModelRow(JTable table, int modelRow) {
+        if (modelRow < 0 || modelRow >= table.getModel().getRowCount()) return;
+        int viewRow = table.convertRowIndexToView(modelRow);
+        if (viewRow >= 0 && viewRow < table.getRowCount()) {
+            table.setRowSelectionInterval(viewRow, viewRow);
+        }
+    }
+
     private void initFrame() {
         setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
         setSize(1000, 650);
@@ -279,10 +318,13 @@ public class LibrarianDashboard extends JFrame {
             }
             refreshAllTabs();
         });
+        changePasswordButton.setToolTipText("Đổi mật khẩu đăng nhập của tài khoản Thủ thư hiện tại");
+        changePasswordButton.addActionListener(e -> onOpenChangePassword());
         logoutButton.setToolTipText("Đăng xuất khỏi tài khoản Thủ thư và quay về màn hình đăng nhập");
         logoutButton.addActionListener(e -> onLogout());
 
         JPanel headerActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        headerActions.add(changePasswordButton);
         headerActions.add(refreshAllButton);
         headerActions.add(logoutButton);
 
@@ -309,7 +351,7 @@ public class LibrarianDashboard extends JFrame {
 
         tabbedPane.addTab("1. Kho sách, Bản sao & Mã QR", buildBooksManagementTab());
         tabbedPane.addTab("2. Lưu thông: Mượn trả & Đặt trước", buildBorrowsManagementTab());
-        tabbedPane.addTab("3. Sinh viên, Xử phạt & Nhật ký Audit", buildAccountsAndAuditTab());
+        tabbedPane.addTab("3. Sinh viên, Xử phạt & Nhật ký", buildAccountsAndAuditTab());
         tabbedPane.addTab("4. Đài phát thanh & Giám sát Server", buildMonitorAndAnnounceTab());
 
         tabbedPane.addChangeListener(e -> {
@@ -355,27 +397,79 @@ public class LibrarianDashboard extends JFrame {
             }
         }
         long blockedUsers = allLoadedStudents.stream().filter(User::isBlocked).count();
+        long resetRequests = pendingResetRequests.size();
         int online = latestStats != null ? latestStats.getOnlineClients() : 0;
         long ping = latestStats != null ? latestStats.getAvgPingMs() : 0;
         long sentBytes = latestStats != null ? Math.max(0L, latestStats.getTotalBytesSent()) : 0;
         long sentKb = sentBytes == 0 ? 0 : Math.max(1L, sentBytes / 1024L);
 
         executiveSummaryLabel.setText(String.format(
-                "   |   Đầu sách: %d   ·   Đang mượn: %d (Quá hạn: %d)   ·   SV bị khóa: %d   ·   Online: %d · Ping: %d ms · Đã gửi: %d KB",
-                totalBooks, activeBorrows, overdueBorrows, blockedUsers, online, ping, sentKb
+                "   |   Đầu sách: %d   ·   Đang mượn: %d   ·   Quá hạn: %d   ·   SV bị khóa: %d   ·   YC đổi MK: %d   ·   Đang kết nối: %d   ·   Độ trễ: %d ms",
+                totalBooks, activeBorrows, overdueBorrows, blockedUsers, resetRequests, online, ping
         ));
+        if (tabbedPane.getTabCount() > 2) {
+            tabbedPane.setTitleAt(2, resetRequests > 0
+                    ? ("3. Sinh viên, Xử phạt & Nhật ký [" + resetRequests + "]")
+                    : "3. Sinh viên, Xử phạt & Nhật ký");
+        }
     }
 
     private void handleServerDisconnected(java.io.IOException cause) {
         SwingUtilities.invokeLater(() -> {
+            boolean firstDrop = !disconnectedState;
             disconnectedState = true;
             statsRefreshTimer.stop();
+            disconnectBannerLabel.setText("MẤT KẾT NỐI MẠNG — Hiện tại đang mất kết nối tới Server, mọi thao tác sẽ không được lưu!");
             disconnectBanner.setVisible(true);
             reconnectButton.setEnabled(true);
+            setOnlineActionsEnabled(false);
             updateExecutiveHeader();
             revalidate();
             repaint();
+            if (firstDrop && isDisplayable() && !GraphicsEnvironment.isHeadless()) {
+                showMessage(
+                        "Hiện tại ứng dụng đang bị mất kết nối tới Server.\n"
+                                + "Các thao tác bạn thực hiện trong lúc mất mạng sẽ KHÔNG được lưu.\n"
+                                + "Vui lòng kiểm tra lại kết nối mạng và bấm \"Kết nối lại\" trên thanh cảnh báo phía trên.",
+                        "Mất kết nối mạng",
+                        JOptionPane.WARNING_MESSAGE
+                );
+            }
         });
+    }
+
+    private void setOnlineActionsEnabled(boolean enabled) {
+        changePasswordButton.setEnabled(enabled);
+        addBookButton.setEnabled(enabled);
+        editBookButton.setEnabled(enabled && getSelectedBook() != null);
+        deleteBookButton.setEnabled(enabled && getSelectedBook() != null);
+        editCopiesCountButton.setEnabled(enabled && getSelectedBook() != null);
+        addOneCopyButton.setEnabled(enabled && getSelectedBook() != null);
+        removeOneCopyButton.setEnabled(enabled && getSelectedCopy() != null && getSelectedCopy().getStatus() == CopyStatus.AVAILABLE);
+        returnScanButton.setEnabled(enabled);
+        returnScanImageButton.setEnabled(enabled);
+        recallBorrowButton.setEnabled(enabled && getSelectedBorrowInAll() != null && getSelectedBorrowInAll().getStatus() != BorrowStatus.RETURNED);
+        addStudentButton.setEnabled(enabled);
+        resetPasswordButton.setEnabled(enabled && getSelectedStudent() != null);
+        unblockUserButton.setEnabled(enabled && getSelectedStudent() != null
+                && (getSelectedStudent().isBlocked() || getSelectedStudent().getViolationCount() > 0));
+        quickResetPasswordField.setEnabled(enabled && getSelectedResetRequest() != null);
+        quickResetPasswordButton.setEnabled(enabled && getSelectedResetRequest() != null);
+        announceButton.setEnabled(enabled);
+    }
+
+    private void onOpenChangePassword() {
+        if (disconnectedState || client == null || !client.isConnected()) {
+            handleServerDisconnected(null);
+            return;
+        }
+        openModalDialogs++;
+        try {
+            new ChangePasswordDialog(this, client, currentUser.getUsername()).setVisible(true);
+        } finally {
+            openModalDialogs = Math.max(0, openModalDialogs - 1);
+            flushPendingRealtimeRefresh();
+        }
     }
 
     private void onReconnectClicked() {
@@ -402,8 +496,9 @@ public class LibrarianDashboard extends JFrame {
                     Response resp = get();
                     if (error == null && resp != null && resp.isOk()) {
                         disconnectedState = false;
-                        disconnectBannerLabel.setText("Mất kết nối tới Server — dữ liệu đang hiển thị có thể đã cũ.");
+                        disconnectBannerLabel.setText("MẤT KẾT NỐI MẠNG — Hiện tại đang mất kết nối tới Server, mọi thao tác sẽ không được lưu!");
                         disconnectBanner.setVisible(false);
+                        setOnlineActionsEnabled(true);
                         statsRefreshTimer.start();
                         updateExecutiveHeader();
                         refreshAllTabs();
@@ -555,6 +650,7 @@ public class LibrarianDashboard extends JFrame {
 
         // Cột trái: Danh mục tựa sách + thanh tìm nhanh + các nút CRUD sách
         booksTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        booksTable.setAutoCreateRowSorter(true);
         booksTable.setRowHeight(24);
         booksTable.getTableHeader().setReorderingAllowed(false);
         booksTable.getColumnModel().getColumn(0).setPreferredWidth(42);
@@ -622,6 +718,7 @@ public class LibrarianDashboard extends JFrame {
 
         // Cột phải: Bảng Bản sao vật lý (trên) + Khung Xem trực tiếp Mã QR 2D (dưới)
         copiesTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        copiesTable.setAutoCreateRowSorter(true);
         copiesTable.setRowHeight(22);
         copiesTable.getTableHeader().setReorderingAllowed(false);
         copiesTable.getSelectionModel().addListSelectionListener(e -> {
@@ -723,12 +820,13 @@ public class LibrarianDashboard extends JFrame {
 
     private void updateBookActionButtons() {
         boolean hasBook = getSelectedBook() != null;
+        boolean online = !disconnectedState;
         BookCopy selectedCopy = getSelectedCopy();
-        editBookButton.setEnabled(hasBook);
-        deleteBookButton.setEnabled(hasBook);
-        editCopiesCountButton.setEnabled(hasBook);
-        addOneCopyButton.setEnabled(hasBook);
-        removeOneCopyButton.setEnabled(selectedCopy != null && selectedCopy.getStatus() == CopyStatus.AVAILABLE);
+        editBookButton.setEnabled(online && hasBook);
+        deleteBookButton.setEnabled(online && hasBook);
+        editCopiesCountButton.setEnabled(online && hasBook);
+        addOneCopyButton.setEnabled(online && hasBook);
+        removeOneCopyButton.setEnabled(online && selectedCopy != null && selectedCopy.getStatus() == CopyStatus.AVAILABLE);
         viewQrButton.setEnabled(hasBook && selectedCopy != null);
         saveInlineQrButton.setEnabled(hasBook && selectedCopy != null);
     }
@@ -745,8 +843,8 @@ public class LibrarianDashboard extends JFrame {
                     : ("LIB|" + copy.getCopyId() + "|BC-" + copy.getCopyId());
             inlineQrMatrixHolder.add(new QRCodeDialog.QrMatrixPanel(qrData), BorderLayout.CENTER);
             inlineQrTextArea.setText(" Bản sao: " + copy.getCopyId()
-                    + "\n Barcode: " + copy.getBarcode()
-                    + "\n Trạng thái: " + copy.getStatus()
+                    + "\n Mã vạch: " + copy.getBarcode()
+                    + "\n Trạng thái: " + formatCopyStatusVi(copy.getStatus())
                     + "\n Chuỗi QR: " + qrData);
         }
         inlineQrMatrixHolder.revalidate();
@@ -790,20 +888,28 @@ public class LibrarianDashboard extends JFrame {
     }
 
     private void applyBooksQuickFilter(Integer prevBookId) {
-        String kw = bookQuickFilterField.getText() == null ? "" : bookQuickFilterField.getText().trim().toLowerCase(Locale.ROOT);
+        String kw = bookQuickFilterField.getText() == null ? "" : bookQuickFilterField.getText().trim();
         currentBooks.clear();
         booksTableModel.setRowCount(0);
 
-        int rowToSelect = -1;
+        List<Book> matched = new ArrayList<>();
         for (Book b : allLoadedBooks) {
-            if (!kw.isEmpty()) {
-                String haystack = ((b.getTitle() != null ? b.getTitle() : "") + " "
-                        + (b.getAuthor() != null ? b.getAuthor() : "") + " "
-                        + (b.getCategory() != null ? b.getCategory() : "")).toLowerCase(Locale.ROOT);
-                if (!haystack.contains(kw)) {
-                    continue;
-                }
+            if (!kw.isEmpty() && !FuzzySearchUtil.matches(kw, b.getTitle(), b.getAuthor(), b.getCategory(), b.getIsbn())) {
+                continue;
             }
+            matched.add(b);
+        }
+        if (!kw.isEmpty()) {
+            matched.sort((a, b) -> {
+                int sa = FuzzySearchUtil.score(kw, a.getTitle(), a.getAuthor(), a.getCategory(), a.getIsbn());
+                int sb = FuzzySearchUtil.score(kw, b.getTitle(), b.getAuthor(), b.getCategory(), b.getIsbn());
+                int cmp = Integer.compare(sa, sb);
+                return cmp != 0 ? cmp : Integer.compare(a.getId(), b.getId());
+            });
+        }
+
+        int rowToSelect = -1;
+        for (Book b : matched) {
             int idx = currentBooks.size();
             currentBooks.add(b);
             booksTableModel.addRow(new Object[]{
@@ -816,11 +922,12 @@ public class LibrarianDashboard extends JFrame {
         }
 
         if (rowToSelect >= 0 && rowToSelect < booksTable.getRowCount()) {
-            booksTable.setRowSelectionInterval(rowToSelect, rowToSelect);
+            selectModelRow(booksTable, rowToSelect);
             loadCopiesForBook(currentBooks.get(rowToSelect).getId());
         } else if (booksTable.getRowCount() > 0 && prevBookId == null) {
             booksTable.setRowSelectionInterval(0, 0);
-            loadCopiesForBook(currentBooks.get(0).getId());
+            int firstModel = booksTable.convertRowIndexToModel(0);
+            loadCopiesForBook(currentBooks.get(firstModel).getId());
         } else {
             clearCopiesTable();
         }
@@ -863,13 +970,13 @@ public class LibrarianDashboard extends JFrame {
                     for (int i = 0; i < copies.size(); i++) {
                         BookCopy c = copies.get(i);
                         currentCopies.add(c);
-                        copiesTableModel.addRow(new Object[]{c.getCopyId(), c.getBarcode(), c.getStatus()});
+                        copiesTableModel.addRow(new Object[]{c.getCopyId(), c.getBarcode(), formatCopyStatusVi(c.getStatus())});
                         if (prevCopyId != null && prevCopyId.equals(c.getCopyId())) {
                             rowToSelect = i;
                         }
                     }
                     if (rowToSelect >= 0 && rowToSelect < copiesTable.getRowCount()) {
-                        copiesTable.setRowSelectionInterval(rowToSelect, rowToSelect);
+                        selectModelRow(copiesTable, rowToSelect);
                     } else if (copiesTable.getRowCount() > 0) {
                         copiesTable.setRowSelectionInterval(0, 0);
                     }
@@ -1258,6 +1365,7 @@ public class LibrarianDashboard extends JFrame {
         topPanel.add(rightTopBar, BorderLayout.EAST);
 
         allBorrowsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        allBorrowsTable.setAutoCreateRowSorter(true);
         allBorrowsTable.setRowHeight(24);
         allBorrowsTable.getTableHeader().setReorderingAllowed(false);
 
@@ -1302,11 +1410,12 @@ public class LibrarianDashboard extends JFrame {
 
         // Nửa dưới: Hàng đợi đặt trước toàn trường (FIFO 48h)
         allReservationsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        allReservationsTable.setAutoCreateRowSorter(true);
         allReservationsTable.setRowHeight(23);
         allReservationsTable.getTableHeader().setReorderingAllowed(false);
 
         JPanel reservationsBox = new JPanel(new BorderLayout(4, 4));
-        reservationsBox.setBorder(BorderFactory.createTitledBorder("Hàng đợi Đặt trước & Giữ chỗ toàn trường (Tự động phân phối bản sao FIFO 48h khi có sách trả)"));
+        reservationsBox.setBorder(BorderFactory.createTitledBorder("Hàng đợi đặt trước & Giữ chỗ toàn trường"));
         reservationsBox.add(new JScrollPane(allReservationsTable), BorderLayout.CENTER);
 
         JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, borrowsBox, reservationsBox);
@@ -1446,7 +1555,7 @@ public class LibrarianDashboard extends JFrame {
 
     private void updateRecallButtonState() {
         BorrowRecord selected = getSelectedBorrowInAll();
-        recallBorrowButton.setEnabled(selected != null && selected.getStatus() != BorrowStatus.RETURNED);
+        recallBorrowButton.setEnabled(!disconnectedState && selected != null && selected.getStatus() != BorrowStatus.RETURNED);
     }
 
     public void loadAllBorrows() {
@@ -1477,8 +1586,16 @@ public class LibrarianDashboard extends JFrame {
             protected void done() {
                 allLoadedBorrows.clear();
                 allLoadedBorrows.addAll(borrows);
+                allLoadedBorrows.sort((a, b) -> {
+                    int cmp = compareNullableDesc(a.getBorrowDate(), b.getBorrowDate());
+                    return cmp != 0 ? cmp : Long.compare(b.getId(), a.getId());
+                });
                 allLoadedReservations.clear();
                 allLoadedReservations.addAll(reservations);
+                allLoadedReservations.sort((a, b) -> {
+                    int cmp = compareNullableDesc(a.getReservationDate(), b.getReservationDate());
+                    return cmp != 0 ? cmp : Long.compare(b.getId(), a.getId());
+                });
                 updateBorrowStatsLabel();
                 applyBorrowsFilter();
                 updateExecutiveHeader();
@@ -1531,16 +1648,14 @@ public class LibrarianDashboard extends JFrame {
                     r.getBorrowDate(),
                     r.getDueDate(),
                     r.getReturnDate() != null ? r.getReturnDate() : "—",
-                    effectiveStatus
+                    formatBorrowStatusVi(effectiveStatus)
             });
             if (prevBorrowId != null && r.getId() == prevBorrowId) {
                 rowToSelect = idx;
             }
         }
 
-        if (rowToSelect >= 0 && rowToSelect < allBorrowsTable.getRowCount()) {
-            allBorrowsTable.setRowSelectionInterval(rowToSelect, rowToSelect);
-        }
+        selectModelRow(allBorrowsTable, rowToSelect);
         updateRecallButtonState();
 
         // Đồng bộ lọc MSSV cho bảng Hàng đợi đặt trước bên dưới
@@ -1559,7 +1674,7 @@ public class LibrarianDashboard extends JFrame {
                     res.getReservationDate() != null ? res.getReservationDate().format(RES_TIME_FMT) : "—",
                     res.getExpiryDate() != null ? res.getExpiryDate().format(RES_TIME_FMT) : "—",
                     res.getAssignedCopyId() != null ? res.getAssignedCopyId() : "Đang chờ",
-                    res.getStatus()
+                    formatReservationStatusVi(res.getStatus())
             });
         }
     }
@@ -1626,6 +1741,7 @@ public class LibrarianDashboard extends JFrame {
 
         // Nửa trên: Bảng sinh viên + thanh lọc + các nút thao tác
         studentsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        studentsTable.setAutoCreateRowSorter(true);
         studentsTable.setRowHeight(24);
         studentsTable.getTableHeader().setReorderingAllowed(false);
 
@@ -1636,12 +1752,19 @@ public class LibrarianDashboard extends JFrame {
                 Component c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
                 int modelRow = table.convertRowIndexToModel(row);
                 boolean blocked = false;
+                boolean forgotPass = false;
                 if (modelRow >= 0 && modelRow < currentStudents.size()) {
-                    blocked = currentStudents.get(modelRow).isBlocked();
+                    User u = currentStudents.get(modelRow);
+                    blocked = u.isBlocked();
+                    forgotPass = u.getUsername() != null
+                            && pendingResetUsernames.contains(u.getUsername().trim().toLowerCase(Locale.ROOT));
                 }
                 if (blocked) {
                     c.setBackground(COLOR_OVERDUE_BG);
                     c.setForeground(Color.WHITE);
+                } else if (forgotPass && !isSelected) {
+                    c.setBackground(new Color(255, 243, 196));
+                    c.setForeground(Color.BLACK);
                 } else if (isSelected) {
                     c.setBackground(table.getSelectionBackground());
                     c.setForeground(table.getSelectionForeground());
@@ -1712,13 +1835,59 @@ public class LibrarianDashboard extends JFrame {
         studentToolbar.add(studentFilterBox, BorderLayout.WEST);
         studentToolbar.add(studentBtnPanel, BorderLayout.EAST);
 
-        JPanel upperPanel = new JPanel(new BorderLayout(4, 4));
-        upperPanel.setBorder(BorderFactory.createTitledBorder("Quản lý Tài khoản Sinh viên & Xử phạt 3-Strike (Tài khoản bị khóa tô nền đỏ chữ trắng)"));
-        upperPanel.add(studentToolbar, BorderLayout.NORTH);
-        upperPanel.add(new JScrollPane(studentsTable), BorderLayout.CENTER);
+        JPanel upperLeftPanel = new JPanel(new BorderLayout(4, 4));
+        upperLeftPanel.setBorder(BorderFactory.createTitledBorder("Quản lý tài khoản sinh viên"));
+        upperLeftPanel.add(studentToolbar, BorderLayout.NORTH);
+        upperLeftPanel.add(new JScrollPane(studentsTable), BorderLayout.CENTER);
+
+        // Panel bên phải nửa trên: Xử lý nhanh Yêu cầu cấp lại mật khẩu
+        resetRequestsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        resetRequestsTable.setAutoCreateRowSorter(true);
+        resetRequestsTable.setRowHeight(22);
+        resetRequestsTable.getTableHeader().setReorderingAllowed(false);
+        resetRequestsTable.getColumnModel().getColumn(0).setPreferredWidth(118);
+        resetRequestsTable.getColumnModel().getColumn(1).setPreferredWidth(72);
+        resetRequestsTable.getColumnModel().getColumn(2).setPreferredWidth(190);
+        resetRequestsTable.getSelectionModel().addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting()) {
+                updateQuickResetButtons();
+            }
+        });
+
+        quickResetPasswordField.setToolTipText("Mặc định tự điền theo tài khoản đang chọn, có thể sửa nếu muốn");
+        quickResetPasswordButton.setToolTipText("Đặt lại mật khẩu mới cho tài khoản đang chọn");
+        dismissResetRequestButton.setToolTipText("Ẩn yêu cầu đang chọn khỏi danh sách chờ");
+        quickResetPasswordField.setEnabled(false);
+        quickResetPasswordButton.setEnabled(false);
+        dismissResetRequestButton.setEnabled(false);
+
+        quickResetPasswordField.addActionListener(e -> onQuickResetSelectedRequest());
+        quickResetPasswordButton.addActionListener(e -> onQuickResetSelectedRequest());
+        dismissResetRequestButton.addActionListener(e -> onDismissSelectedResetRequest());
+
+        JPanel quickResetBar = new JPanel(new BorderLayout(4, 4));
+        JPanel quickInputBox = new JPanel(new BorderLayout(4, 0));
+        quickInputBox.add(new JLabel("MK mới:"), BorderLayout.WEST);
+        quickInputBox.add(quickResetPasswordField, BorderLayout.CENTER);
+        JPanel quickBtns = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        quickBtns.add(quickResetPasswordButton);
+        quickBtns.add(dismissResetRequestButton);
+        quickResetBar.add(quickInputBox, BorderLayout.CENTER);
+        quickResetBar.add(quickBtns, BorderLayout.EAST);
+
+        JPanel resetRequestsPanel = new JPanel(new BorderLayout(4, 4));
+        resetRequestsPanel.setBorder(BorderFactory.createTitledBorder("Yêu cầu cấp lại mật khẩu"));
+        resetRequestsPanel.add(new JScrollPane(resetRequestsTable), BorderLayout.CENTER);
+        resetRequestsPanel.add(quickResetBar, BorderLayout.SOUTH);
+
+        JSplitPane upperPanel = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, upperLeftPanel, resetRequestsPanel);
+        upperPanel.setContinuousLayout(true);
+        upperPanel.setResizeWeight(0.64);
+        upperPanel.setDividerLocation(610);
 
         // Nửa dưới: Bảng nhật ký hệ thống (AuditLog mới nhất trên cùng) + Bộ lọc hành động
         auditTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        auditTable.setAutoCreateRowSorter(true);
         auditTable.setRowHeight(22);
         auditTable.getTableHeader().setReorderingAllowed(false);
         auditTable.getColumnModel().getColumn(0).setPreferredWidth(145);
@@ -1736,7 +1905,7 @@ public class LibrarianDashboard extends JFrame {
         auditHeaderBar.add(auditFilterRight, BorderLayout.EAST);
 
         JPanel lowerPanel = new JPanel(new BorderLayout(4, 4));
-        lowerPanel.setBorder(BorderFactory.createTitledBorder("Nhật ký hoạt động hệ thống (Audit Log — Lưu vết toàn bộ Mượn, Trả, Gia hạn, Đặt trước, E-Book, Khóa/Mở khóa)"));
+        lowerPanel.setBorder(BorderFactory.createTitledBorder("Nhật ký hoạt động hệ thống"));
         lowerPanel.add(auditHeaderBar, BorderLayout.NORTH);
         lowerPanel.add(new JScrollPane(auditTable), BorderLayout.CENTER);
 
@@ -1759,8 +1928,30 @@ public class LibrarianDashboard extends JFrame {
 
     private void updateStudentActionButtons() {
         User selected = getSelectedStudent();
-        resetPasswordButton.setEnabled(selected != null);
-        unblockUserButton.setEnabled(selected != null && (selected.isBlocked() || selected.getViolationCount() > 0));
+        boolean online = !disconnectedState;
+        resetPasswordButton.setEnabled(online && selected != null);
+        unblockUserButton.setEnabled(online && selected != null && (selected.isBlocked() || selected.getViolationCount() > 0));
+    }
+
+    private void updateQuickResetButtons() {
+        AuditLog selectedReq = getSelectedResetRequest();
+        boolean hasReq = selectedReq != null;
+        quickResetPasswordField.setEnabled(!disconnectedState && hasReq);
+        quickResetPasswordButton.setEnabled(!disconnectedState && hasReq);
+        dismissResetRequestButton.setEnabled(hasReq);
+        if (hasReq && selectedReq.getActorUsername() != null) {
+            quickResetPasswordField.setText(selectedReq.getActorUsername().trim());
+        } else {
+            quickResetPasswordField.setText("");
+        }
+    }
+
+    private AuditLog getSelectedResetRequest() {
+        int viewRow = resetRequestsTable.getSelectedRow();
+        if (viewRow < 0) return null;
+        int modelRow = resetRequestsTable.convertRowIndexToModel(viewRow);
+        if (modelRow < 0 || modelRow >= pendingResetRequests.size()) return null;
+        return pendingResetRequests.get(modelRow);
     }
 
     public void loadUsersAndAudits() {
@@ -1807,6 +1998,7 @@ public class LibrarianDashboard extends JFrame {
                     return Long.compare(b.getId(), a.getId());
                 });
 
+                populatePendingResetRequests();
                 applyUsersAndAuditsFilter(prevUsername);
                 populateFilteredAuditTable();
                 updateExecutiveHeader();
@@ -1836,20 +2028,30 @@ public class LibrarianDashboard extends JFrame {
             }
             int idx = currentStudents.size();
             currentStudents.add(u);
+            boolean forgotPass = u.getUsername() != null
+                    && pendingResetUsernames.contains(u.getUsername().trim().toLowerCase(Locale.ROOT));
+            String statusText;
+            if (u.isBlocked() && forgotPass) {
+                statusText = "Bị khóa · Quên MK";
+            } else if (u.isBlocked()) {
+                statusText = "Bị khóa";
+            } else if (forgotPass) {
+                statusText = "Quên mật khẩu";
+            } else {
+                statusText = "Bình thường";
+            }
             studentsTableModel.addRow(new Object[]{
                     u.getUsername(),
                     u.getFullName(),
                     u.getEmail() != null && !u.getEmail().isBlank() ? u.getEmail() : "—",
                     u.getViolationCount(),
-                    u.isBlocked() ? "Bị khóa" : "Bình thường"
+                    statusText
             });
             if (prevUsername != null && prevUsername.equalsIgnoreCase(u.getUsername())) {
                 rowToSelect = idx;
             }
         }
-        if (rowToSelect >= 0 && rowToSelect < studentsTable.getRowCount()) {
-            studentsTable.setRowSelectionInterval(rowToSelect, rowToSelect);
-        }
+        selectModelRow(studentsTable, rowToSelect);
         updateStudentActionButtons();
     }
 
@@ -1859,18 +2061,176 @@ public class LibrarianDashboard extends JFrame {
 
         auditTableModel.setRowCount(0);
         for (AuditLog log : allLoadedAudits) {
+            String actionLabel = formatAuditActionVi(log.getAction());
             if (!"Tất cả hành động".equals(actionFilter)) {
-                if (log.getAction() == null || !actionFilter.equalsIgnoreCase(log.getAction().name())) {
+                if (!actionFilter.equalsIgnoreCase(actionLabel)) {
                     continue;
                 }
             }
             auditTableModel.addRow(new Object[]{
                     log.getTimestamp() != null ? log.getTimestamp().format(AUDIT_TIME_FMT) : "—",
-                    log.getAction(),
+                    actionLabel,
                     log.getActorUsername(),
                     log.getDetails()
             });
         }
+    }
+
+    private static String formatCopyStatusVi(CopyStatus status) {
+        if (status == null) return "";
+        return switch (status) {
+            case AVAILABLE -> "Có sẵn";
+            case BORROWED -> "Đang mượn";
+            case RESERVED -> "Đang giữ chỗ";
+            case MAINTENANCE -> "Đang bảo trì";
+        };
+    }
+
+    private static String formatBorrowStatusVi(BorrowStatus status) {
+        if (status == null) return "";
+        return switch (status) {
+            case BORROWING -> "Đang mượn";
+            case OVERDUE -> "Quá hạn";
+            case RETURNED -> "Đã trả";
+        };
+    }
+
+    private static String formatReservationStatusVi(ReservationStatus status) {
+        if (status == null) return "";
+        return switch (status) {
+            case PENDING -> "Đang chờ";
+            case FULFILLED -> "Đã nhận sách";
+            case CANCELLED -> "Đã hủy";
+            case EXPIRED -> "Hết hạn";
+        };
+    }
+
+    private static String formatAuditActionVi(AuditAction action) {
+        if (action == null) return "";
+        return switch (action) {
+            case BORROW -> "Mượn sách";
+            case RETURN -> "Trả sách";
+            case RENEW -> "Gia hạn";
+            case RESERVE -> "Đặt trước";
+            case OVERDUE_STRIKE -> "Vi phạm quá hạn";
+            case UNBLOCK -> "Mở khóa tài khoản";
+            case EBOOK_DOWNLOAD -> "Tải sách điện tử";
+            case PASSWORD_RESET_REQUEST -> "Yêu cầu cấp lại mật khẩu";
+        };
+    }
+
+    private void populatePendingResetRequests() {
+        Long prevId = getSelectedResetRequest() != null ? getSelectedResetRequest().getId() : null;
+        pendingResetRequests.clear();
+        pendingResetUsernames.clear();
+        resetRequestsTableModel.setRowCount(0);
+
+        // allLoadedAudits đã sắp xếp mới nhất ở trên cùng:
+        // nếu gặp "[DA XU LY]" trước yêu cầu của cùng 1 username => yêu cầu cũ đã được xử lý xong
+        Set<String> resolvedOrSeenUsers = new HashSet<>();
+        for (AuditLog log : allLoadedAudits) {
+            if (log.getAction() != AuditAction.PASSWORD_RESET_REQUEST || log.getActorUsername() == null) {
+                continue;
+            }
+            String userKey = log.getActorUsername().trim().toLowerCase(Locale.ROOT);
+            String details = log.getDetails() == null ? "" : log.getDetails();
+            if (details.startsWith("[DA XU LY]")) {
+                resolvedOrSeenUsers.add(userKey);
+                continue;
+            }
+            if (dismissedResetRequestIds.contains(log.getId()) || !resolvedOrSeenUsers.add(userKey)) {
+                continue;
+            }
+            pendingResetRequests.add(log);
+            pendingResetUsernames.add(userKey);
+        }
+
+        int rowToSelect = -1;
+        for (int i = 0; i < pendingResetRequests.size(); i++) {
+            AuditLog req = pendingResetRequests.get(i);
+            String timeStr = req.getTimestamp() != null ? req.getTimestamp().format(RES_TIME_FMT) : "";
+            resetRequestsTableModel.addRow(new Object[]{
+                    timeStr,
+                    req.getActorUsername(),
+                    req.getDetails()
+            });
+            if (prevId != null && req.getId() == prevId) {
+                rowToSelect = i;
+            }
+        }
+        if (rowToSelect >= 0 && rowToSelect < resetRequestsTable.getRowCount()) {
+            selectModelRow(resetRequestsTable, rowToSelect);
+        } else if (resetRequestsTable.getRowCount() > 0) {
+            resetRequestsTable.setRowSelectionInterval(0, 0);
+        }
+        updateQuickResetButtons();
+    }
+
+    private void onQuickResetSelectedRequest() {
+        AuditLog selected = getSelectedResetRequest();
+        if (selected == null || selected.getActorUsername() == null || selected.getActorUsername().isBlank()) return;
+
+        final String targetUsername = selected.getActorUsername().trim();
+        final String newPass = quickResetPasswordField.getText() == null ? "" : quickResetPasswordField.getText().trim();
+        if (newPass.isEmpty()) {
+            showMessage("Vui lòng nhập mật khẩu mới.", "Thiếu mật khẩu mới", JOptionPane.WARNING_MESSAGE);
+            quickResetPasswordField.requestFocusInWindow();
+            return;
+        }
+        if (newPass.length() < 3) {
+            showMessage("Mật khẩu mới phải có ít nhất 3 ký tự.", "Mật khẩu quá ngắn", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        quickResetPasswordButton.setEnabled(false);
+
+        new SwingWorker<Response, Void>() {
+            private Exception error;
+
+            @Override
+            protected Response doInBackground() {
+                try {
+                    return client.send(CommandType.RESET_PASSWORD, Map.of(
+                            "username", targetUsername,
+                            "password", newPass
+                    ));
+                } catch (Exception ex) {
+                    error = ex;
+                    return null;
+                }
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    Response resp = get();
+                    if (error != null || resp == null) {
+                        updateQuickResetButtons();
+                        showMessage("Lỗi kết nối khi đổi mật khẩu.", "Lỗi", JOptionPane.ERROR_MESSAGE);
+                        return;
+                    }
+                    if (resp.isOk()) {
+                        quickResetPasswordField.setText("");
+                        loadUsersAndAudits();
+                        showMessage("Đổi mật khẩu thành công!", "Thông báo", JOptionPane.INFORMATION_MESSAGE);
+                    } else {
+                        updateQuickResetButtons();
+                        showMessage(resp.getMessage() != null ? resp.getMessage() : "Không thể đổi mật khẩu.",
+                                "Lỗi", JOptionPane.ERROR_MESSAGE);
+                    }
+                } catch (Exception ignored) {
+                    updateQuickResetButtons();
+                }
+            }
+        }.execute();
+    }
+
+    private void onDismissSelectedResetRequest() {
+        AuditLog selected = getSelectedResetRequest();
+        if (selected == null) return;
+        dismissedResetRequestIds.add(selected.getId());
+        populatePendingResetRequests();
+        applyUsersAndAuditsFilter(getSelectedStudent() != null ? getSelectedStudent().getUsername() : null);
+        updateExecutiveHeader();
     }
 
     private void onAddStudent() {
@@ -1884,7 +2244,7 @@ public class LibrarianDashboard extends JFrame {
         gbc.insets = new Insets(5, 5, 5, 5);
         gbc.anchor = GridBagConstraints.WEST;
 
-        gbc.gridx = 0; gbc.gridy = 0; form.add(new JLabel("Mã sinh viên (username):"), gbc);
+        gbc.gridx = 0; gbc.gridy = 0; form.add(new JLabel("Mã sinh viên:"), gbc);
         gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; form.add(usernameField, gbc);
         gbc.gridx = 0; gbc.gridy = 1; gbc.fill = GridBagConstraints.NONE; form.add(new JLabel("Mật khẩu:"), gbc);
         gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; form.add(passwordField, gbc);
@@ -2141,6 +2501,7 @@ public class LibrarianDashboard extends JFrame {
         statsHeader.add(refreshBar, BorderLayout.EAST);
 
         onlineClientsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        onlineClientsTable.setAutoCreateRowSorter(true);
         onlineClientsTable.setRowHeight(24);
         onlineClientsTable.getTableHeader().setReorderingAllowed(false);
         onlineClientsTable.getColumnModel().getColumn(0).setPreferredWidth(65);
@@ -2241,8 +2602,8 @@ public class LibrarianDashboard extends JFrame {
 
                     long sentBytes = Math.max(0L, stats.getTotalBytesSent());
                     long sentKb = sentBytes == 0 ? 0 : Math.max(1L, sentBytes / 1024L);
-                    serverStatsLabel.setText("Online: " + stats.getOnlineClients()
-                            + " · Ping TB: " + stats.getAvgPingMs() + " ms"
+                    serverStatsLabel.setText("Đang kết nối: " + stats.getOnlineClients()
+                            + " · Độ trễ TB: " + stats.getAvgPingMs() + " ms"
                             + " · Đã gửi: " + sentKb + " KB");
 
                     onlineClientsTableModel.setRowCount(0);

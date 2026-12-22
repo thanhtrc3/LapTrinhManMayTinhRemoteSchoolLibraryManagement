@@ -94,7 +94,8 @@ public class LibraryService {
 
     public List<Book> searchBooks(String keyword, String category, boolean onlyAvailable) {
         List<Book> all = storage.loadBooks();
-        return all.stream().filter(b -> {
+        boolean hasKeyword = keyword != null && !keyword.isBlank();
+        List<Book> matched = all.stream().filter(b -> {
             // Lọc theo thể loại
             if (category != null && !category.isBlank() && !category.equalsIgnoreCase("Tất cả")) {
                 if (b.getCategory() == null || !b.getCategory().equalsIgnoreCase(category.trim())) {
@@ -106,11 +107,21 @@ public class LibraryService {
                 return false;
             }
             // Lọc tìm kiếm mờ (Fuzzy Search)
-            if (keyword != null && !keyword.isBlank()) {
+            if (hasKeyword) {
                 return FuzzySearchUtil.matches(keyword, b.getTitle(), b.getAuthor(), b.getCategory(), b.getIsbn());
             }
             return true;
         }).collect(Collectors.toList());
+
+        if (hasKeyword) {
+            matched.sort((a, b) -> {
+                int sa = FuzzySearchUtil.score(keyword, a.getTitle(), a.getAuthor(), a.getCategory(), a.getIsbn());
+                int sb = FuzzySearchUtil.score(keyword, b.getTitle(), b.getAuthor(), b.getCategory(), b.getIsbn());
+                int cmp = Integer.compare(sa, sb);
+                return cmp != 0 ? cmp : Integer.compare(a.getId(), b.getId());
+            });
+        }
+        return matched;
     }
 
     public void recordSearch(String studentId, String keyword, String category) {
@@ -955,7 +966,79 @@ public class LibraryService {
             user.setPassword(newPassword);
             storage.saveUsers(users);
         }
+        addAudit(AuditAction.PASSWORD_RESET_REQUEST, user.getUsername(),
+                "[DA XU LY] Thủ thư đã đặt lại mật khẩu cho tài khoản: " + user.getUsername());
         publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, null, "Đặt lại mật khẩu: " + user.getUsername(), user));
         return user;
+    }
+
+    public User changePassword(String username, String oldPassword, String newPassword) throws LibraryException {
+        if (username == null || username.isBlank()) {
+            throw new LibraryException(ResponseStatus.UNAUTHORIZED, "Vui lòng đăng nhập trước khi đổi mật khẩu");
+        }
+        if (oldPassword == null || oldPassword.isBlank()) {
+            throw new LibraryException(ResponseStatus.ERROR, "Vui lòng nhập mật khẩu hiện tại");
+        }
+        if (newPassword == null || newPassword.isBlank()) {
+            throw new LibraryException(ResponseStatus.ERROR, "Mật khẩu mới không được để trống");
+        }
+        if (newPassword.length() < 3) {
+            throw new LibraryException(ResponseStatus.ERROR, "Mật khẩu mới phải có ít nhất 3 ký tự");
+        }
+        if (newPassword.equals(oldPassword)) {
+            throw new LibraryException(ResponseStatus.ERROR, "Mật khẩu mới không được trùng với mật khẩu hiện tại");
+        }
+
+        User user;
+        synchronized (globalLock) {
+            List<User> users = storage.loadUsers();
+            user = users.stream().filter(u -> u.getUsername().equalsIgnoreCase(username.trim())).findFirst()
+                    .orElseThrow(() -> new LibraryException(ResponseStatus.NOT_FOUND, "Không tìm thấy tài khoản: " + username));
+
+            if (!Objects.equals(user.getPassword(), oldPassword)) {
+                throw new LibraryException(ResponseStatus.UNAUTHORIZED, "Mật khẩu hiện tại không đúng");
+            }
+            user.setPassword(newPassword);
+            storage.saveUsers(users);
+        }
+        return user;
+    }
+
+    public String requestPasswordReset(String username, Role role) throws LibraryException {
+        if (username == null || username.isBlank() || role == null) {
+            throw new LibraryException(ResponseStatus.ERROR, "Vui lòng nhập đầy đủ tài khoản (MSSV) và vai trò");
+        }
+        String trimmed = username.trim();
+        User target;
+        List<String> librarianUsernames;
+        synchronized (globalLock) {
+            List<User> users = storage.loadUsers();
+            target = users.stream()
+                    .filter(u -> u.getUsername().equalsIgnoreCase(trimmed) && u.getRole() == role)
+                    .findFirst()
+                    .orElseThrow(() -> new LibraryException(
+                            ResponseStatus.NOT_FOUND,
+                            "Không tìm thấy tài khoản '" + trimmed + "' khớp với vai trò đã chọn"));
+            librarianUsernames = users.stream()
+                    .filter(u -> u.getRole() == Role.LIBRARIAN)
+                    .map(User::getUsername)
+                    .collect(Collectors.toList());
+        }
+
+        String roleLabel = role == Role.LIBRARIAN ? "Thủ thư" : "Sinh viên";
+        String detail = "Yêu cầu cấp lại mật khẩu từ " + roleLabel + " [" + target.getUsername()
+                + (target.getFullName() != null && !target.getFullName().isBlank() ? " - " + target.getFullName() : "") + "]";
+        addAudit(AuditAction.PASSWORD_RESET_REQUEST, target.getUsername(), detail);
+
+        for (String libUsername : librarianUsernames) {
+            publishEvent(new RealtimeEvent(EventType.BORROW_CHANGED, libUsername, detail, null));
+        }
+
+        if (role == Role.LIBRARIAN) {
+            return "Đã ghi nhận yêu cầu cấp lại mật khẩu cho Thủ thư (" + target.getUsername()
+                    + "). Vui lòng liên hệ Quản trị viên hệ thống để được cấp lại mật khẩu.";
+        }
+        return "Đã gửi yêu cầu cấp lại mật khẩu cho Sinh viên (" + target.getUsername()
+                + ") tới Thủ thư. Vui lòng liên hệ quầy thư viện để nhận mật khẩu mới.";
     }
 }

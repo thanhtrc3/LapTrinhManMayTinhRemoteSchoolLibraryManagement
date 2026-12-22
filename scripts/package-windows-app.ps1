@@ -21,7 +21,25 @@ if (-not (Test-Path $CscPath)) {
     throw "Khong tim thay trinh bien dich Windows csc.exe (.NET Framework 4)."
 }
 
-# 1. Clean output directory
+# 1. Preserve existing runtime data/ and config.properties before cleaning output directory
+New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
+$PreservedData = Join-Path $TempDir "preserved-data"
+$PreservedConfig = Join-Path $TempDir "preserved-config.properties"
+$ExistingData = Join-Path $DistDir "data"
+$ExistingConfig = Join-Path $DistDir "config.properties"
+$HasPreservedData = $false
+$HasPreservedConfig = $false
+
+if (Test-Path $ExistingData) {
+    if (Test-Path $PreservedData) { Remove-Item -Recurse -Force $PreservedData }
+    & robocopy $ExistingData $PreservedData /E /NFL /NDL /NJH /NJS /NC /NS | Out-Null
+    if ($LASTEXITCODE -lt 8) { $HasPreservedData = $true }
+}
+if (Test-Path $ExistingConfig) {
+    Copy-Item $ExistingConfig $PreservedConfig -Force
+    $HasPreservedConfig = $true
+}
+
 if (Test-Path $DistDir) {
     try {
         Remove-Item -Recurse -Force $DistDir
@@ -30,7 +48,6 @@ if (Test-Path $DistDir) {
     }
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $DistDir "app") | Out-Null
-New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
 
 Copy-Item $JarSrc (Join-Path $DistDir "app\library.jar") -Force
 
@@ -63,17 +80,26 @@ if ((Test-Path $JlinkExe) -and (Test-Path $BaseJmod)) {
     }
 }
 
-# 3. Copy data/ directory if present
+# 3. Restore preserved data/ & config.properties (or copy seed data/ on first build)
+$DataDst = Join-Path $DistDir "data"
 $DataSrc = Join-Path $ProjectRoot "data"
-if (Test-Path $DataSrc) {
+if ($HasPreservedData) {
+    Write-Host "[3/4] Dang giu nguyen du lieu hien co trong dist/SchoolLibraryApp/data/..."
+    & robocopy $PreservedData $DataDst /E /NFL /NDL /NJH /NJS /NC /NS | Out-Null
+    if ($LASTEXITCODE -ge 8) {
+        throw "robocopy loi khi khoi phuc data/ (exit $LASTEXITCODE)"
+    }
+} elseif (Test-Path $DataSrc) {
     Write-Host "[3/4] Dang sao chep du lieu mau data/..."
-    $DataDst = Join-Path $DistDir "data"
     & robocopy $DataSrc $DataDst /E /NFL /NDL /NJH /NJS /NC /NS | Out-Null
     if ($LASTEXITCODE -ge 8) {
         throw "robocopy loi khi sao chep data/ (exit $LASTEXITCODE)"
     }
 } else {
     Write-Host "[3/4] Khong co thu muc data/ san, app se tu khoi tao du lieu khi chay lan dau."
+}
+if ($HasPreservedConfig) {
+    Copy-Item $PreservedConfig (Join-Path $DistDir "config.properties") -Force
 }
 
 # 4. Generate app icon (.ico with 64x64 PNG) & compile native Windows .exe launchers
