@@ -3,11 +3,15 @@ package com.library.server.net;
 import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
+import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.util.Enumeration;
 
 public class UdpDiscoveryServer implements AutoCloseable {
     public static final int DEFAULT_PORT = 8889;
@@ -16,6 +20,7 @@ public class UdpDiscoveryServer implements AutoCloseable {
 
     private final DatagramSocket socket;
     private final String advertisedAddress;
+    private final boolean explicitAddress;
     private final int advertisedTcpPort;
     private final Thread worker;
     private volatile boolean running;
@@ -30,9 +35,10 @@ public class UdpDiscoveryServer implements AutoCloseable {
 
     public UdpDiscoveryServer(int udpPort, int advertisedTcpPort, String advertisedAddress) throws SocketException {
         this.advertisedTcpPort = advertisedTcpPort;
-        this.advertisedAddress = advertisedAddress == null || advertisedAddress.isBlank()
-                ? resolveLocalAddress()
-                : advertisedAddress;
+        this.explicitAddress = advertisedAddress != null && !advertisedAddress.isBlank();
+        this.advertisedAddress = this.explicitAddress
+                ? advertisedAddress
+                : resolveLocalAddress();
         this.socket = new DatagramSocket(udpPort);
         this.socket.setBroadcast(true);
         try {
@@ -80,7 +86,8 @@ public class UdpDiscoveryServer implements AutoCloseable {
                 if (!DISCOVERY_REQUEST.equals(message)) {
                     continue;
                 }
-                byte[] replyBytes = (RESPONSE_PREFIX + advertisedAddress + ":" + advertisedTcpPort)
+                String replyIp = explicitAddress ? advertisedAddress : resolveBestAddressForClient(request.getAddress());
+                byte[] replyBytes = (RESPONSE_PREFIX + replyIp + ":" + advertisedTcpPort)
                         .getBytes(StandardCharsets.UTF_8);
                 DatagramPacket reply = new DatagramPacket(replyBytes, replyBytes.length,
                         request.getAddress(), request.getPort());
@@ -93,6 +100,47 @@ public class UdpDiscoveryServer implements AutoCloseable {
                 }
             }
         }
+    }
+
+    private String resolveBestAddressForClient(InetAddress clientAddr) {
+        if (clientAddr == null || clientAddr.isLoopbackAddress()) {
+            return advertisedAddress;
+        }
+        byte[] clientBytes = clientAddr.getAddress();
+        if (clientBytes.length != 4) {
+            return advertisedAddress;
+        }
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface iface = ifaces.nextElement();
+                if (!iface.isUp() || iface.isLoopback()) {
+                    continue;
+                }
+                for (InterfaceAddress ia : iface.getInterfaceAddresses()) {
+                    if (ia.getAddress() instanceof Inet4Address ipv4) {
+                        if (sameSubnet(ipv4.getAddress(), clientBytes, ia.getNetworkPrefixLength())) {
+                            return ipv4.getHostAddress();
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return advertisedAddress;
+    }
+
+    private static boolean sameSubnet(byte[] a, byte[] b, short prefixLen) {
+        int fullBytes = prefixLen / 8;
+        int remBits = prefixLen % 8;
+        for (int i = 0; i < fullBytes; i++) {
+            if (a[i] != b[i]) return false;
+        }
+        if (remBits > 0 && fullBytes < 4) {
+            int mask = (0xFF << (8 - remBits)) & 0xFF;
+            return (a[fullBytes] & mask) == (b[fullBytes] & mask);
+        }
+        return true;
     }
 
     private static String resolveLocalAddress() {

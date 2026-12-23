@@ -3,7 +3,12 @@ package com.library.client.net;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
 import java.nio.charset.StandardCharsets;
+import java.util.Enumeration;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 /**
  * Tự động tìm kiếm địa chỉ IP của Server trong mạng LAN qua UDP Broadcast (cổng 8889).
@@ -43,18 +48,38 @@ public class UdpDiscoveryClient {
             socket.setBroadcast(true);
             socket.setSoTimeout(Math.max(200, timeoutMs));
 
-            // Gửi tới địa chỉ broadcast LAN và loopback (để test 1 máy vẫn tìm thấy)
+            // Gửi tới broadcast toàn cục, directed broadcast của MỌI card mạng (tránh Windows gửi nhầm sang VPN/VMware) và loopback
+            Set<InetAddress> targets = new LinkedHashSet<>();
             try {
-                DatagramPacket broadcastPacket = new DatagramPacket(
-                        payload, payload.length, InetAddress.getByName("255.255.255.255"), port);
-                socket.send(broadcastPacket);
+                targets.add(InetAddress.getByName("255.255.255.255"));
             } catch (Exception ignored) {
             }
             try {
-                DatagramPacket localPacket = new DatagramPacket(
-                        payload, payload.length, InetAddress.getByName("127.0.0.1"), port);
-                socket.send(localPacket);
+                Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+                while (ifaces != null && ifaces.hasMoreElements()) {
+                    NetworkInterface iface = ifaces.nextElement();
+                    if (!iface.isUp() || iface.isLoopback()) {
+                        continue;
+                    }
+                    for (InterfaceAddress ia : iface.getInterfaceAddresses()) {
+                        InetAddress bcast = ia.getBroadcast();
+                        if (bcast != null) {
+                            targets.add(bcast);
+                        }
+                    }
+                }
             } catch (Exception ignored) {
+            }
+            try {
+                targets.add(InetAddress.getByName("127.0.0.1"));
+            } catch (Exception ignored) {
+            }
+            for (InetAddress target : targets) {
+                try {
+                    DatagramPacket pkt = new DatagramPacket(payload, payload.length, target, port);
+                    socket.send(pkt);
+                } catch (Exception ignored) {
+                }
             }
 
             byte[] buffer = new byte[256];
